@@ -18,14 +18,30 @@ from email_service import send_report_email
 router = APIRouter(prefix="/api/exports", tags=["exports"])
 
 
-def is_parceria_avare_cc(cost_center) -> bool:
-    if not cost_center:
-        return False
-    code = str(getattr(cost_center, 'code', '') or '')
-    name = str(getattr(cost_center, 'name', '') or '')
-    for target in ('13901', '14001'):
-        if target in code or target in name:
-            return True
+def is_parceria_avare_cc(cost_center, db=None, cc_id=None) -> bool:
+    target_codes = ('13901', '14001')
+    if cost_center:
+        code = str(getattr(cost_center, 'code', '') or '').strip()
+        name = str(getattr(cost_center, 'name', '') or '').upper()
+        for target in target_codes:
+            if target in code or target in name:
+                return True
+    if cc_id:
+        cc_id_str = str(cc_id).strip()
+        for target in target_codes:
+            if target in cc_id_str:
+                return True
+        if db:
+            try:
+                cc_row = db.query(models.CostCenter).filter(models.CostCenter.id == cc_id).first()
+                if cc_row:
+                    code = str(getattr(cc_row, 'code', '') or '').strip()
+                    name = str(getattr(cc_row, 'name', '') or '').upper()
+                    for target in target_codes:
+                        if target in code or target in name:
+                            return True
+            except Exception:
+                pass
     return False
 
 
@@ -252,12 +268,12 @@ def create_export(
                     base_c_key = f"comp_{ml_comp.id}" if ml_comp else "comp_1"
                     c_name = default_comp_name
 
-                # Se for da Moura Leite, divide em Parceria Avaré vs Geral
-                is_avare = is_ml and is_parceria_avare_cc(exp.cost_center)
-                if is_ml:
-                    c_key = f"{base_c_key}_avare" if is_avare else f"{base_c_key}_geral"
+                # Divisão por empresa e separação explícita de Parceria Avaré (CC 13901/14001)
+                is_avare = is_parceria_avare_cc(exp.cost_center, db=db, cc_id=getattr(exp, 'cost_center_id', None))
+                if is_avare:
+                    c_key = f"{base_c_key}_avare"
                 else:
-                    c_key = base_c_key
+                    c_key = f"{base_c_key}_geral" if is_ml else base_c_key
 
                 if c_key not in user_groups[uid]["companies"]:
                     user_groups[uid]["companies"][c_key] = {
@@ -315,6 +331,7 @@ def create_export(
                         created_by=current_user.id,
                         target_user_id=uid if uid else None,
                         expense_user_ids=json.dumps([uid]) if uid else None,
+                        expense_ids=json.dumps([e.id for e in g_expenses]),
                         export_type="Massa",
                         file_path=rel_filename,
                     )
@@ -341,11 +358,11 @@ def create_export(
                     base_c_key = f"comp_{ml_comp.id}" if ml_comp else "comp_1"
                     c_name = default_comp_name
 
-                is_avare = is_ml and is_parceria_avare_cc(exp.cost_center)
-                if is_ml:
-                    c_key = f"{base_c_key}_avare" if is_avare else f"{base_c_key}_geral"
+                is_avare = is_parceria_avare_cc(exp.cost_center, db=db, cc_id=getattr(exp, 'cost_center_id', None))
+                if is_avare:
+                    c_key = f"{base_c_key}_avare"
                 else:
-                    c_key = base_c_key
+                    c_key = f"{base_c_key}_geral" if is_ml else base_c_key
 
                 if c_key not in groups:
                     groups[c_key] = {
@@ -405,6 +422,7 @@ def create_export(
                     created_by=current_user.id,
                     target_user_id=target_uid,
                     expense_user_ids=json.dumps(exp_user_ids) if exp_user_ids else None,
+                    expense_ids=json.dumps([e.id for e in g_expenses]),
                     export_type="Padrão",
                     file_path=rel_filename,
                 )
@@ -462,12 +480,20 @@ def create_export(
                         conn.execute(text("""
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id);
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS expense_user_ids TEXT;
+                            ALTER TABLE exports ADD COLUMN IF NOT EXISTS expense_ids TEXT;
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS email_sent BOOLEAN DEFAULT FALSE;
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMP;
                             ALTER TABLE expenses ADD COLUMN IF NOT EXISTS export_id INTEGER REFERENCES exports(id);
                             ALTER TABLE expenses ADD COLUMN IF NOT EXISTS finalized_by INTEGER REFERENCES users(id);
                             ALTER TABLE expenses ADD COLUMN IF NOT EXISTS finalized_at TIMESTAMP;
                         """))
+                else:
+                    with engine.begin() as conn:
+                        for col, c_type in [("target_user_id", "INTEGER"), ("expense_user_ids", "TEXT"), ("expense_ids", "TEXT"), ("email_sent", "BOOLEAN DEFAULT 0")]:
+                            try:
+                                conn.execute(text(f"ALTER TABLE exports ADD COLUMN {col} {c_type};"))
+                            except Exception:
+                                pass
             except Exception as ddl_err:
                 print(f"[export] auto-ddl error: {ddl_err}")
         raise HTTPException(status_code=500, detail=f"Erro ao gerar relatório: {str(e)}")
@@ -558,12 +584,62 @@ def download_export(
 
     # 3. Se ainda não encontrou (ex: efêmero no Vercel), regenerar o PDF a partir das despesas no banco
     if not found_path:
-        expenses = db.query(models.Expense).filter(models.Expense.export_id == export.id).order_by(models.Expense.expense_date.asc(), models.Expense.id.asc()).all()
+        expenses = []
+        is_avare_report = "parceria avar" in (export.name or "").lower()
+
+        # a) Se export.expense_ids estiver gravado, busca exatamente as despesas vinculadas a este relatório
+        if getattr(export, 'expense_ids', None):
+            try:
+                exp_id_list = json.loads(export.expense_ids)
+                if exp_id_list:
+                    expenses = db.query(models.Expense).options(
+                        joinedload(models.Expense.cost_center).joinedload(models.CostCenter.company),
+                        joinedload(models.Expense.user),
+                        joinedload(models.Expense.category)
+                    ).filter(models.Expense.id.in_(exp_id_list))\
+                     .order_by(models.Expense.expense_date.asc(), models.Expense.id.asc()).all()
+            except Exception:
+                pass
+
+        # b) Se não encontrou por expense_ids, busca por export_id
+        if not expenses:
+            expenses = db.query(models.Expense).options(
+                joinedload(models.Expense.cost_center).joinedload(models.CostCenter.company),
+                joinedload(models.Expense.user),
+                joinedload(models.Expense.category)
+            ).filter(models.Expense.export_id == export.id)\
+             .order_by(models.Expense.expense_date.asc(), models.Expense.id.asc()).all()
+
+        # c) Se ainda não encontrou (relatório legado ou export_id sobrescrito):
         if not expenses and getattr(export, 'target_user_id', None):
-            expenses = db.query(models.Expense).filter(
+            all_user_exps = db.query(models.Expense).options(
+                joinedload(models.Expense.cost_center).joinedload(models.CostCenter.company),
+                joinedload(models.Expense.user),
+                joinedload(models.Expense.category)
+            ).filter(
                 models.Expense.user_id == export.target_user_id,
                 models.Expense.status == models.ExpenseStatus.finalizado
             ).order_by(models.Expense.expense_date.asc(), models.Expense.id.asc()).all()
+
+            if is_avare_report:
+                expenses = [e for e in all_user_exps if is_parceria_avare_cc(e.cost_center, db=db, cc_id=e.cost_center_id)]
+            else:
+                expenses = [e for e in all_user_exps if not is_parceria_avare_cc(e.cost_center, db=db, cc_id=e.cost_center_id)]
+
+        pdf_subtitle = "Parceria Avaré" if is_avare_report else None
+        if not pdf_subtitle and expenses and all(is_parceria_avare_cc(e.cost_center, db=db, cc_id=e.cost_center_id) for e in expenses):
+            pdf_subtitle = "Parceria Avaré"
+
+        # Tenta identificar o nome da empresa a partir das despesas ou do nome do relatório
+        reg_comp_name = None
+        if expenses:
+            comp_names = [
+                e.cost_center.company.name
+                for e in expenses
+                if getattr(e, 'cost_center', None) and getattr(e.cost_center, 'company', None) and e.cost_center.company.name
+            ]
+            if comp_names:
+                reg_comp_name = comp_names[0]
 
         os.makedirs(EXPORT_DIR, exist_ok=True)
         gen_path = os.path.join(EXPORT_DIR, file_basename)
@@ -573,7 +649,9 @@ def download_export(
                 export_name=export.name,
                 output_path=gen_path,
                 generator_name=export.creator.name if export.creator else "Sistema Moura Leite",
-                view_mode="category"
+                company_name=reg_comp_name,
+                view_mode="category",
+                subtitle=pdf_subtitle
             )
             found_path = gen_path
             if storage.enabled():

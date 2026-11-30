@@ -181,6 +181,7 @@ class Export(Base):
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     target_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     expense_user_ids = Column(Text, nullable=True)
+    expense_ids = Column(Text, nullable=True)
     export_type = Column(String(50), default="Padrão")
     file_path = Column(String(500), nullable=True)
     email_sent = Column(Boolean, default=False)

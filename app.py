@@ -53,6 +53,7 @@ _MIGRATIONS = [
 
     ("exports", "target_user_id", "INTEGER REFERENCES users(id)"),
     ("exports", "expense_user_ids", "TEXT"),
+    ("exports", "expense_ids", "TEXT"),
     ("exports", "email_sent", _BOOL_FALSE),
     ("exports", "email_sent_at", _DT),
 
@@ -70,6 +71,8 @@ _MIGRATIONS = [
 
     ("user_saved_addresses", "toll_items", "TEXT"),
     ("user_saved_addresses", "toll_total", "FLOAT"),
+
+    ("exports", "expense_ids", "TEXT"),
 ]
 
 
@@ -94,6 +97,7 @@ def run_auto_migrations(force: bool = False):
                         conn.execute(text("""
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id);
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS expense_user_ids TEXT;
+                            ALTER TABLE exports ADD COLUMN IF NOT EXISTS expense_ids TEXT;
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS email_sent BOOLEAN DEFAULT FALSE;
                             ALTER TABLE exports ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMP;
                             ALTER TABLE expenses ADD COLUMN IF NOT EXISTS export_id INTEGER REFERENCES exports(id);

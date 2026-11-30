@@ -209,15 +209,15 @@ const ExportsPage = {
 
     const allCount = allItems.length;
 
-    // Apenas no APP mobile: se o filtro estiver sem seleção, exibe apenas o último relatório emitido/enviado
+    // Apenas no APP mobile: se o filtro estiver sem seleção, exibe os relatórios mais recentes (até 5) para permitir ver todos os gerados no lote
     if (isMobile && !isFiltered && items.length > 0) {
-      items = [items[0]];
+      items = items.slice(0, 5);
     }
 
     const countEl = document.getElementById('exports-count');
     if (countEl) {
       if (isMobile && !isFiltered && allCount > 1) {
-        countEl.innerHTML = `Exibindo o último relatório emitido (<strong>1</strong> de <strong>${allCount}</strong>). Selecione no filtro para consultar os anteriores.`;
+        countEl.innerHTML = `Exibindo os relatórios mais recentes (<strong>${items.length}</strong> de <strong>${allCount}</strong>). Selecione no filtro para consultar os anteriores.`;
       } else {
         countEl.innerHTML = `<strong>${items.length}</strong> relatório(s)`;
       }
@@ -424,10 +424,11 @@ const ExportsPage = {
     const isMultipleUsers = distinctUsers.length > 1;
     const defaultReportName = `${targetUserName} - ${monthCapitalized}`;
 
-    function isParceriaAvare(cc) {
-      if (!cc) return false;
-      const code = String(cc.code || '');
-      const name = String(cc.name || '');
+    function isParceriaAvare(e) {
+      if (!e) return false;
+      const cc = e.cost_center || e;
+      const code = String((cc && cc.code) || e.cost_center_code || e.cost_center_id || '');
+      const name = String((cc && cc.name) || e.cost_center_name || '');
       return code.includes('13901') || code.includes('14001') ||
              name.includes('13901') || name.includes('14001');
     }
@@ -437,7 +438,7 @@ const ExportsPage = {
       const compId = comp ? comp.id : (e.cost_center ? e.cost_center.company_id : (e.company_id || 1));
       const compCode = comp ? String(comp.code || '') : '';
       const compName = comp ? String(comp.name || '').toUpperCase() : '';
-      return compId === 1 || compCode === '1' || compName.includes('MOURA LEITE DESENVOLVIMENTO') || !comp;
+      return compId === 1 || compCode === '1' || compName.includes('MOURA LEITE') || !comp;
     }
 
     let estimatedReportsCount = null;
@@ -450,13 +451,12 @@ const ExportsPage = {
         const cId = (e.cost_center && e.cost_center.company && e.cost_center.company.id) ||
                     (e.cost_center && e.cost_center.company_id) ||
                     e.company_id || 1;
-        if (isML) {
-          const isAvare = isParceriaAvare(e.cost_center);
-          if (isAvare) hasAvareGroup = true;
-          const subKey = isAvare ? 'avare' : 'geral';
-          userCompPairs.add(`${uId}_${cId}_${subKey}`);
+        const isAvare = isParceriaAvare(e);
+        if (isAvare) {
+          hasAvareGroup = true;
+          userCompPairs.add(`${uId}_${cId}_avare`);
         } else {
-          userCompPairs.add(`${uId}_${cId}`);
+          userCompPairs.add(`${uId}_${cId}_geral`);
         }
       });
       estimatedReportsCount = userCompPairs.size;
@@ -609,13 +609,43 @@ const ExportsPage = {
         };
         const res = await Api.createExport(body);
         const exportList = res.exports || [res];
+        Modal.close();
+        this.loadExports();
+
         if (exportList.length > 1) {
           toast(`${exportList.length} relatórios gerados com sucesso!`, 'success');
+          // Abre modal de confirmação com os links para download individual
+          const linksHtml = `
+            <div style="font-size:14px;color:var(--text-2);margin-bottom:16px;">
+              Foram gerados <strong>${exportList.length} relatórios</strong> em PDF separados por empresa / Centro de Custo:
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
+              ${exportList.map((ex, i) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;background:var(--bg-1);border:1px solid var(--border);border-radius:8px;padding:12px 14px;gap:12px;">
+                  <div>
+                    <div style="font-weight:600;font-size:13px;color:var(--text-1);">${escHtml(ex.name)}</div>
+                    <div style="font-size:11px;color:var(--text-4);margin-top:2px;">PDF individual gerado</div>
+                  </div>
+                  <a href="${Api.exportDownloadUrl(ex.id)}" target="_blank" class="btn btn-sm btn-primary" style="white-space:nowrap;display:inline-flex;align-items:center;gap:4px;">
+                    📄 Baixar PDF
+                  </a>
+                </div>
+              `).join('')}
+            </div>
+            ${res.zip_url ? `
+              <div style="text-align:center;padding-top:6px;border-top:1px dashed var(--border);">
+                <a href="${res.zip_url}" class="btn btn-sm btn-secondary" style="display:inline-flex;align-items:center;gap:6px;">
+                  📦 Baixar todos em arquivo ZIP
+                </a>
+              </div>
+            ` : ''}
+          `;
+          Modal.open('Relatórios Gerados com Sucesso', linksHtml,
+            '<button class="btn btn-primary" onclick="Modal.close()">Concluir</button>'
+          );
         } else {
           toast('Relatório gerado com sucesso!', 'success');
         }
-        Modal.close();
-        this.loadExports();
 
         // Se foi gerado um pacote ZIP com múltiplos relatórios, baixa o ZIP
         if (res.zip_url) {
