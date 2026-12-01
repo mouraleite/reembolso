@@ -26,22 +26,17 @@ def is_parceria_avare_cc(cost_center, db=None, cc_id=None) -> bool:
         for target in target_codes:
             if target in code or target in name:
                 return True
-    if cc_id:
-        cc_id_str = str(cc_id).strip()
-        for target in target_codes:
-            if target in cc_id_str:
-                return True
-        if db:
-            try:
-                cc_row = db.query(models.CostCenter).filter(models.CostCenter.id == cc_id).first()
-                if cc_row:
-                    code = str(getattr(cc_row, 'code', '') or '').strip()
-                    name = str(getattr(cc_row, 'name', '') or '').upper()
-                    for target in target_codes:
-                        if target in code or target in name:
-                            return True
-            except Exception:
-                pass
+    if cc_id and db:
+        try:
+            cc_row = db.query(models.CostCenter).filter(models.CostCenter.id == cc_id).first()
+            if cc_row:
+                code = str(getattr(cc_row, 'code', '') or '').strip()
+                name = str(getattr(cc_row, 'name', '') or '').upper()
+                for target in target_codes:
+                    if target in code or target in name:
+                        return True
+        except Exception:
+            pass
     return False
 
 

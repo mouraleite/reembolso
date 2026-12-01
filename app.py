@@ -71,8 +71,6 @@ _MIGRATIONS = [
 
     ("user_saved_addresses", "toll_items", "TEXT"),
     ("user_saved_addresses", "toll_total", "FLOAT"),
-
-    ("exports", "expense_ids", "TEXT"),
 ]
 
 

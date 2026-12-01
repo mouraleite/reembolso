@@ -609,6 +609,10 @@ const ExportsPage = {
         };
         const res = await Api.createExport(body);
         const exportList = res.exports || [res];
+        const token = localStorage.getItem('ml_token') || '';
+        const zipHref = res.zip_url
+          ? `${res.zip_url}${res.zip_url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+          : null;
         Modal.close();
         this.loadExports();
 
@@ -632,9 +636,9 @@ const ExportsPage = {
                 </div>
               `).join('')}
             </div>
-            ${res.zip_url ? `
+            ${zipHref ? `
               <div style="text-align:center;padding-top:6px;border-top:1px dashed var(--border);">
-                <a href="${res.zip_url}" class="btn btn-sm btn-secondary" style="display:inline-flex;align-items:center;gap:6px;">
+                <a href="${zipHref}" class="btn btn-sm btn-secondary" style="display:inline-flex;align-items:center;gap:6px;">
                   📦 Baixar todos em arquivo ZIP
                 </a>
               </div>
@@ -648,9 +652,9 @@ const ExportsPage = {
         }
 
         // Se foi gerado um pacote ZIP com múltiplos relatórios, baixa o ZIP
-        if (res.zip_url) {
+        if (zipHref) {
           const aZip = document.createElement('a');
-          aZip.href = res.zip_url;
+          aZip.href = zipHref;
           aZip.download = `Relatorios_${exportMode}_${new Date().toISOString().slice(0, 10)}.zip`;
           document.body.appendChild(aZip);
           aZip.click();
