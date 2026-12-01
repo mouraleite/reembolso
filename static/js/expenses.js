@@ -12,6 +12,7 @@ const ExpensesPage = {
   currentFilteredExpenses: [],
   _tbodyClickBound: false,
   _mileageRates: null,
+  _mileageRatesFetchedAt: 0,
 
   _BRAZIL_UFS: new Set([
     'ac', 'al', 'ap', 'am', 'ba', 'ce', 'df', 'es', 'go',
@@ -156,12 +157,9 @@ const ExpensesPage = {
     return { origin: '', dest: '' };
   },
 
-  async ensureMileageRates() {
-    if (this._mileageRates && this._mileageRates.length > 0) {
-      return this._mileageRates;
-    }
-    if (window._db && Array.isArray(window._db.mileage_rates) && window._db.mileage_rates.length > 0) {
-      this._mileageRates = window._db.mileage_rates;
+  async ensureMileageRates(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && this._mileageRates && this._mileageRates.length > 0 && (now - this._mileageRatesFetchedAt) < 30000) {
       return this._mileageRates;
     }
     try {
@@ -179,6 +177,7 @@ const ExpensesPage = {
           return (a.name || '').localeCompare(b.name || '');
         });
         this._mileageRates = rates;
+        this._mileageRatesFetchedAt = now;
         if (window._db) {
           window._db.mileage_rates = rates;
         }
@@ -187,7 +186,21 @@ const ExpensesPage = {
     } catch(e) {
       console.warn('Erro ao carregar taxas de quilometragem:', e);
     }
+    if (this._mileageRates && this._mileageRates.length > 0) {
+      return this._mileageRates;
+    }
+    if (window._db && Array.isArray(window._db.mileage_rates) && window._db.mileage_rates.length > 0) {
+      this._mileageRates = window._db.mileage_rates;
+      return this._mileageRates;
+    }
     return [];
+  },
+
+  _parseRateNumber(val) {
+    if (typeof val === 'number') return isNaN(val) ? 0 : val;
+    const cleaned = String(val ?? '').replace(/[^\d.,]/g, '').replace(',', '.');
+    const parsed = parseFloat(cleaned);
+    return isNaN(parsed) ? 0 : parsed;
   },
 
   getMileageRateForUser(user) {
@@ -230,7 +243,8 @@ const ExpensesPage = {
         for (const fn of funcs) {
           const normFn = normalize(fn);
           if (normFn && (normFn === normFunc || normFunc.includes(normFn) || normFn.includes(normFunc))) {
-            return { rate: parseFloat(r.rate), name: r.name, obj: r };
+            const parsedRate = this._parseRateNumber(r.rate);
+            if (parsedRate > 0) return { rate: parsedRate, name: r.name, obj: r };
           }
         }
       }
@@ -239,7 +253,8 @@ const ExpensesPage = {
       for (const r of activeRates) {
         const normRateName = normalize(r.name);
         if (normRateName.includes(normFunc) || (normFunc.length >= 4 && normRateName.includes(normFunc.slice(0, -1)))) {
-          return { rate: parseFloat(r.rate), name: r.name, obj: r };
+          const parsedRate = this._parseRateNumber(r.rate);
+          if (parsedRate > 0) return { rate: parsedRate, name: r.name, obj: r };
         }
       }
     }
@@ -247,11 +262,12 @@ const ExpensesPage = {
     // 3. Fallback: match "colaborador", "padrao", or "nivel 1"
     const defaultRate = activeRates.find(r => {
       const n = normalize(r.name);
-      return n.includes('colaborador') || n.includes('padrao') || n.includes('nivel 1') || n.includes('1');
+      return n.includes('colaborador') || n.includes('padrao') || n.includes('nivel 1');
     }) || activeRates[0];
 
     if (defaultRate) {
-      return { rate: parseFloat(defaultRate.rate), name: defaultRate.name, obj: defaultRate };
+      const parsedDefault = this._parseRateNumber(defaultRate.rate);
+      if (parsedDefault > 0) return { rate: parsedDefault, name: defaultRate.name, obj: defaultRate };
     }
 
     // Absolute fallback
@@ -1647,7 +1663,7 @@ const ExpensesPage = {
 
   async openForm(id = null, opts = {}) {
     await this._loadAux();
-    await this.ensureMileageRates();
+    await this.ensureMileageRates(true);
     await this.loadSavedAddresses();
 
     let expense = null;
@@ -1679,6 +1695,11 @@ const ExpensesPage = {
     this._kmMap = null;   // reset leaflet map reference
     this._kmData = null;  // reset km calculation result
     this._editingExpenseUserId = expense ? expense.user_id : null;
+    this._editingExpenseUser = expense ? {
+      id: expense.user_id,
+      job_function_id: expense.user_job_function_id,
+      job_function_name: expense.user_job_function_name
+    } : null;
     this._currentAuditData = expense ? {
       alertas: expense.audit_alerts || [],
       has_alcohol: Boolean(expense.has_alcohol),
@@ -2088,15 +2109,39 @@ const ExpensesPage = {
 
 
     if (expense && isKm) {
-      let rate = 1.50;
+      const targetUser = (expense.user_id && String(expense.user_id) !== String(App.user?.id) && this._editingExpenseUser)
+        ? this._editingExpenseUser
+        : App.user;
+      const rateInfo = this.getMileageRateForUser(targetUser);
+      let rate = rateInfo.rate;
+      let rateName = rateInfo.name;
+
       if (expense.notes) {
-        const rateMatch = expense.notes.match(/Taxa\s*R\$\s*(\d+(?:\.\d+)?)/i);
-        if (rateMatch) rate = parseFloat(rateMatch[1]);
+        const levelMatch = expense.notes.match(/\/km\s*\(([^)]+)\)/i);
+        if (levelMatch && levelMatch[1]) {
+          rateName = levelMatch[1].trim();
+        }
+        const rateMatch = expense.notes.match(/Taxa\s*R\$\s*(\d+(?:[.,]\d+)?)/i);
+        if (rateMatch) {
+          const parsedSavedRate = this._parseRateNumber(rateMatch[1]);
+          const activeRates = (this._mileageRates || []).filter(r => r.active !== false && r.active !== 0 && r.active !== 'false');
+          const hasExactOne = activeRates.some(r => Math.abs(this._parseRateNumber(r.rate) - 1.0) < 0.001);
+          if (parsedSavedRate > 0 && !(Math.abs(parsedSavedRate - 1.0) < 0.001 && !hasExactOne)) {
+            rate = parsedSavedRate;
+          } else if (levelMatch && levelMatch[1]) {
+            const normSavedLvl = this.normalizeText(levelMatch[1]);
+            const matchedLvlRate = activeRates.find(r => this.normalizeText(r.name) === normSavedLvl);
+            if (matchedLvlRate) {
+              const pLvl = this._parseRateNumber(matchedLvlRate.rate);
+              if (pLvl > 0) rate = pLvl;
+            }
+          }
+        }
       }
 
 
-      const distMatch = expense.description.match(/\((\d+(?:\.\d+)?)\s*km\)/);
-      const totalDist = distMatch ? parseFloat(distMatch[1]) : 0;
+      const distMatch = (expense.description || '').match(/\((\d+(?:[.,]\d+)?)\s*km\)/i);
+      const totalDist = distMatch ? (parseFloat(distMatch[1].replace(',', '.')) || 0) : 0;
       const baseDist = roundTripVal ? (totalDist / 2) : totalDist;
 
 
@@ -2181,6 +2226,7 @@ const ExpensesPage = {
         calcDist: totalDist.toFixed(2),
         isRoundTrip: roundTripVal,
         rate: rate,
+        rateName: rateName,
         hasTolls: hasSavedToll,
         tollPoints: savedTollPoints,
         plazaValues: savedPlazaValues,
@@ -2939,7 +2985,10 @@ const ExpensesPage = {
     const limitText = document.getElementById('limit-warning-text');
     if (isKm) {
       await this.ensureMileageRates();
-      const rateInfo = this.getMileageRateForUser(App.user);
+      const targetUser = (this._editingExpenseUserId && String(this._editingExpenseUserId) !== String(App.user?.id) && this._editingExpenseUser)
+        ? this._editingExpenseUser
+        : App.user;
+      const rateInfo = this.getMileageRateForUser(targetUser);
       const rate = rateInfo.rate;
       const formattedRate = rate.toFixed(2).replace('.', ',');
 
@@ -3712,7 +3761,10 @@ const ExpensesPage = {
 
       // Read rate from mileage_rates depending on user's job function
       await this.ensureMileageRates();
-      const rateInfo = this.getMileageRateForUser(App.user);
+      const targetUser = (this._editingExpenseUserId && String(this._editingExpenseUserId) !== String(App.user?.id) && this._editingExpenseUser)
+        ? this._editingExpenseUser
+        : App.user;
+      const rateInfo = this.getMileageRateForUser(targetUser);
       const rate = rateInfo.rate;
 
 

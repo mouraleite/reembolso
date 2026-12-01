@@ -431,6 +431,8 @@ def _expense_out(e: models.Expense, km_dup_ids: Optional[set[int]] = None) -> di
         "updated_at": (e.updated_at.isoformat() + "Z") if e.updated_at else None,
         "user_name": e.user.name if e.user else "-",
         "user_email": e.user.email if e.user else "-",
+        "user_job_function_id": e.user.job_function_id if e.user else None,
+        "user_job_function_name": (e.user.job_function.name if (e.user and getattr(e.user, 'job_function', None)) else None),
         "category_name": e.category.name if e.category else "-",
         "category_requires_nf": e.category.requires_nf if e.category else False,
         "category_daily_limit": e.category.daily_limit if e.category else None,
