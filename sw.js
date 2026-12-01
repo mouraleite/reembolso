@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ml-reembolsos-v30';
+const CACHE_NAME = 'ml-reembolsos-v31';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

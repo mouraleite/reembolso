@@ -1,6 +1,8 @@
 import os
+import re
 import json
 import shutil
+import unicodedata
 from typing import Optional
 from datetime import date, datetime
 from urllib.parse import unquote
@@ -10,7 +12,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from sqlalchemy import or_, and_, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from database import get_db
 import models, schemas, auth
 import storage
@@ -141,7 +143,273 @@ def _can_view(expense: models.Expense, user: models.User) -> bool:
     return expense.user_id == user.id
 
 
-def _expense_out(e: models.Expense) -> dict:
+KM_DUPLICATE_TOOLTIP = "Possível despesa duplicada: mesma cidade de partida, destino e data"
+
+_BRAZIL_UFS = {
+    "ac", "al", "ap", "am", "ba", "ce", "df", "es", "go",
+    "ma", "mt", "ms", "mg", "pa", "pb", "pr", "pe", "pi",
+    "rj", "rn", "rs", "ro", "rr", "sc", "sp", "se", "to",
+}
+
+_BRAZIL_STATES = {
+    "acre", "alagoas", "amapa", "amazonas", "bahia", "ceara",
+    "distrito federal", "espirito santo", "goias", "maranhao",
+    "mato grosso", "mato grosso do sul", "minas gerais", "para",
+    "paraiba", "parana", "pernambuco", "piaui", "rio de janeiro",
+    "rio grande do norte", "rio grande do sul", "rondonia", "roraima",
+    "santa catarina", "sao paulo", "sergipe", "tocantins",
+}
+
+_STREET_PREFIXES = (
+    "rua ", "r ", "avenida ", "av ", "rodovia ", "rod ",
+    "estrada ", "est ", "alameda ", "al ", "praca ", "pca ", "travessa ", "tv "
+)
+
+
+def normalize_text(text: Optional[str]) -> str:
+    """Normaliza texto para comparação: minúsculas, sem acentos e espaços colapsados."""
+    if not text:
+        return ""
+    nfkd = unicodedata.normalize("NFD", str(text))
+    no_acc = "".join(c for c in nfkd if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", no_acc.lower()).strip()
+
+
+def _clean_address_segments(address: Optional[str]) -> tuple[list[str], bool]:
+    """Divide e limpa segmentos de endereço removendo CEP, UF, país e marcadores regionais."""
+    norm = normalize_text(address)
+    if not norm:
+        return [], False
+
+    # Remove CEP e limpa pontuações residuais
+    no_cep = re.sub(r"\b\d{5}-?\d{3}\b", "", norm)
+    raw_parts = [p.strip(" -\t\r\n") for p in no_cep.split(",")]
+
+    had_region_marker = False
+    cleaned: list[str] = []
+
+    for part in raw_parts:
+        if not part:
+            continue
+        if part in ("brasil", "brazil") or part in _BRAZIL_UFS:
+            continue
+        if re.fullmatch(r"\d+", part):
+            continue
+        if part.startswith(("regiao ", "microrregiao ", "mesorregiao ")):
+            had_region_marker = True
+            continue
+
+        # Remove sufixo '- UF' ou '/UF' (ex: 'botucatu - sp', 'botucatu/sp')
+        uf_match = re.search(r"(?:\s*[-/]\s*)([a-z]{2})$", part)
+        if uf_match and uf_match.group(1) in _BRAZIL_UFS:
+            part = part[:uf_match.start()].strip(" -\t")
+
+        if not part or part in _BRAZIL_UFS or re.fullmatch(r"\d+", part):
+            continue
+
+        # Trata segmentos no padrão '123 - Botucatu'
+        if " - " in part:
+            left, right = part.split(" - ", 1)
+            left_c, right_c = left.strip(), right.strip()
+            if re.fullmatch(r"\d+", left_c) and right_c:
+                part = right_c
+
+        if part and part not in ("brasil", "brazil"):
+            cleaned.append(part)
+
+    # Nominatim inclui o nome do estado antes de "Região Sudeste/Sul/..."
+    if had_region_marker and len(cleaned) >= 2 and cleaned[-1] in _BRAZIL_STATES:
+        cleaned.pop()
+
+    # Trata entrada sem vírgulas no padrão 'Rua X - Botucatu' ou 'Av. X - Botucatu'
+    if len(cleaned) == 1 and " - " in cleaned[0]:
+        left, right = cleaned[0].split(" - ", 1)
+        left_c, right_c = left.strip(), right.strip()
+        left_no_dot = left_c.replace(".", "")
+        if any(left_no_dot.startswith(p) for p in _STREET_PREFIXES) and right_c:
+            cleaned = [left_c, right_c]
+
+    return cleaned, had_region_marker
+
+
+def extract_city(address: Optional[str]) -> str:
+    """Extrai o nome normalizado do município a partir de endereços brasileiros ou entrada manual."""
+    parts, _ = _clean_address_segments(address)
+    if not parts:
+        return ""
+    return parts[-1]
+
+
+def _normalize_street_token(seg: str) -> str:
+    s = re.sub(r"\bav(?:\.(?=\s|$)|\b)", "avenida", seg)
+    s = re.sub(r"\br(?:\.(?=\s|$)|\b)", "rua", s)
+    s = re.sub(r"\brod(?:\.(?=\s|$)|\b)", "rodovia", s)
+    s = re.sub(r"\bdr(?:\.(?=\s|$)|\b)", "doutor", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def is_same_km_destination(dest1: Optional[str], dest2: Optional[str]) -> bool:
+    """Compara destinos de quilometragem com tolerância a variações de UF e mesma cidade."""
+    n1 = normalize_text(dest1)
+    n2 = normalize_text(dest2)
+    if not n1 or not n2:
+        return False
+    if n1 == n2:
+        return True
+
+    c1 = extract_city(dest1)
+    c2 = extract_city(dest2)
+    if not c1 or not c2 or c1 != c2:
+        return False
+
+    parts1, _ = _clean_address_segments(dest1)
+    parts2, _ = _clean_address_segments(dest2)
+    spec1 = [_normalize_street_token(p) for p in parts1[:-1] if p]
+    spec2 = [_normalize_street_token(p) for p in parts2[:-1] if p]
+
+    # Se ao menos um destino informa apenas a cidade (ex: "São Paulo" vs "São Paulo - SP"), considera igual
+    if not spec1 or not spec2:
+        return True
+
+    # Ambos possuem endereço específico: exige mesma via/referência principal
+    return spec1[0] == spec2[0] or spec1[0] in spec2[0] or spec2[0] in spec1[0]
+
+
+def extract_km_route(description: Optional[str]) -> tuple[str, str]:
+    """Extrai (origem, destino) da descrição padronizada de despesas de Quilometragem."""
+    if not description:
+        return "", ""
+    desc = str(description).strip()
+    m = re.search(r"Quilometragem:\s*(.*?)\s*(?:→|->)\s*(.*?)\s*\(\s*\d+(?:[.,]\d+)?\s*km\b", desc, re.IGNORECASE)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    if "→" in desc or "->" in desc:
+        body = re.sub(r"^Quilometragem:\s*", "", desc, flags=re.IGNORECASE)
+        sep = "→" if "→" in body else "->"
+        orig, rest = body.split(sep, 1)
+        dest = re.split(r"\s*\|\s*Pedágio:|\s*\(Ida e Volta\)", rest, maxsplit=1, flags=re.IGNORECASE)[0]
+        return orig.strip(), dest.strip()
+    return "", ""
+
+
+def _is_km_expense_obj(e: models.Expense) -> bool:
+    cat_name = (e.category.name if getattr(e, "category", None) else "") or ""
+    cat_lower = cat_name.lower()
+    desc_lower = (e.description or "").strip().lower()
+    return any(k in cat_lower for k in ("quilometragem", "km")) or desc_lower.startswith("quilometragem:")
+
+
+def _find_km_duplicate_ids(expenses: list[models.Expense], db: Session) -> set[int]:
+    """Identifica IDs de despesas de Quilometragem com outra despesa ativa na mesma data, cidade de partida e destino."""
+    active_km_pairs = {
+        (e.user_id, e.expense_date)
+        for e in expenses
+        if _is_km_expense_obj(e)
+        and e.status != models.ExpenseStatus.rejeitado
+        and e.user_id is not None
+        and e.expense_date is not None
+    }
+    if not active_km_pairs:
+        return set()
+
+    pair_filters = [
+        and_(models.Expense.user_id == uid, models.Expense.expense_date == dt)
+        for uid, dt in active_km_pairs
+    ]
+    candidates = (
+        db.query(models.Expense)
+        .options(joinedload(models.Expense.category))
+        .filter(
+            models.Expense.status != models.ExpenseStatus.rejeitado,
+            or_(*pair_filters),
+        )
+        .all()
+    )
+
+    buckets: dict[tuple[int, date, str], list[tuple[int, str]]] = {}
+    for cand in candidates:
+        if not _is_km_expense_obj(cand):
+            continue
+        orig, dest = extract_km_route(cand.description)
+        orig_city = extract_city(orig)
+        if not orig_city or not dest:
+            continue
+        key = (cand.user_id, cand.expense_date, orig_city)
+        buckets.setdefault(key, []).append((cand.id, dest))
+
+    dup_ids: set[int] = set()
+    for items in buckets.values():
+        if len(items) < 2:
+            continue
+        for i in range(len(items)):
+            id_a, dest_a = items[i]
+            for j in range(i + 1, len(items)):
+                id_b, dest_b = items[j]
+                if id_a != id_b and is_same_km_destination(dest_a, dest_b):
+                    dup_ids.add(id_a)
+                    dup_ids.add(id_b)
+    return dup_ids
+
+
+def _check_km_duplicate_for_values(
+    db: Session,
+    user_id: int,
+    expense_date: Optional[date],
+    description: Optional[str],
+    exclude_id: Optional[int] = None,
+) -> bool:
+    """Verifica se há outra despesa ativa de Quilometragem na mesma data, cidade de partida e destino."""
+    if not user_id or not expense_date or not description:
+        return False
+    orig, dest = extract_km_route(description)
+    orig_city = extract_city(orig)
+    if not orig_city or not dest:
+        return False
+
+    q = db.query(models.Expense).options(joinedload(models.Expense.category)).filter(
+        models.Expense.user_id == user_id,
+        models.Expense.expense_date == expense_date,
+        models.Expense.status != models.ExpenseStatus.rejeitado,
+    )
+    if exclude_id is not None:
+        q = q.filter(models.Expense.id != exclude_id)
+
+    for other in q.all():
+        if not _is_km_expense_obj(other):
+            continue
+        other_orig, other_dest = extract_km_route(other.description)
+        if extract_city(other_orig) == orig_city and is_same_km_destination(dest, other_dest):
+            return True
+    return False
+
+
+def _expense_out(e: models.Expense, km_dup_ids: Optional[set[int]] = None) -> dict:
+    raw_alerts = (
+        json.loads(e.audit_alerts)
+        if (getattr(e, 'audit_alerts', None) and str(e.audit_alerts).strip().startswith("["))
+        else ([e.audit_alerts] if getattr(e, 'audit_alerts', None) else [])
+    )
+    alerts = [str(a) for a in raw_alerts if a]
+    is_km_exp = _is_km_expense_obj(e)
+    is_dup_flag = bool(getattr(e, 'is_duplicate', False))
+    is_km_dup = False
+    duplicate_tooltip = None
+
+    if km_dup_ids is not None and is_km_exp:
+        if e.id in km_dup_ids and e.status != models.ExpenseStatus.rejeitado:
+            is_km_dup = True
+            is_dup_flag = True
+            duplicate_tooltip = KM_DUPLICATE_TOOLTIP
+            if KM_DUPLICATE_TOOLTIP not in alerts:
+                alerts.append(KM_DUPLICATE_TOOLTIP)
+        else:
+            alerts = [a for a in alerts if a != KM_DUPLICATE_TOOLTIP]
+            if not getattr(e, 'receipt_access_key', None) and not getattr(e, 'receipt_cnpj', None) and not alerts:
+                is_dup_flag = False
+    elif is_km_exp and KM_DUPLICATE_TOOLTIP in alerts:
+        is_km_dup = True
+        duplicate_tooltip = KM_DUPLICATE_TOOLTIP
+
     return {
         "id": e.id,
         "user_id": e.user_id,
@@ -200,8 +468,10 @@ def _expense_out(e: models.Expense) -> dict:
         "receipt_access_key": getattr(e, 'receipt_access_key', None),
         "receipt_time": getattr(e, 'receipt_time', None),
         "has_alcohol": bool(getattr(e, 'has_alcohol', False)),
-        "is_duplicate": bool(getattr(e, 'is_duplicate', False)),
-        "audit_alerts": json.loads(e.audit_alerts) if (getattr(e, 'audit_alerts', None) and str(e.audit_alerts).strip().startswith("[")) else ([e.audit_alerts] if getattr(e, 'audit_alerts', None) else []),
+        "is_duplicate": is_dup_flag,
+        "is_km_duplicate": is_km_dup,
+        "duplicate_tooltip": duplicate_tooltip,
+        "audit_alerts": alerts,
         "edit_history": json.loads(e.edit_history) if getattr(e, 'edit_history', None) else [],
         "toll_amount": (
             float(__m.group(1).replace(".", "").replace(",", "."))
@@ -369,8 +639,9 @@ def list_expenses(
     q = q.order_by(models.Expense.expense_date.desc(), models.Expense.id.desc())
     total = q.count()
     expenses = q.offset(skip).limit(limit).all()
+    km_dup_ids = _find_km_duplicate_ids(expenses, db)
 
-    return {"total": total, "items": [_expense_out(e) for e in expenses]}
+    return {"total": total, "items": [_expense_out(e, km_dup_ids=km_dup_ids) for e in expenses]}
 
 
 def _validate_user_cost_center_and_category(db: Session, current_user: models.User, cost_center_id: Optional[int], category_id: Optional[int]):
@@ -481,8 +752,6 @@ def create_expense(
                 d_fmt = dup_c.expense_date.strftime("%d/%m/%Y") if hasattr(dup_c.expense_date, "strftime") else str(dup_c.expense_date)
                 alerts_list.append(f"Cupom com mesmo CNPJ, data e valor já cadastrado anteriormente (Despesa #{dup_c.id:06d} em {d_fmt} - R$ {dup_c.amount:.2f})")
 
-    final_audit_alerts = json.dumps(alerts_list, ensure_ascii=False) if alerts_list else None
-
     # Se for despesa de quilometragem com pedágio informado, garantir detalhamento consistente na descrição e notas
     final_description = body.description
     final_notes = body.notes
@@ -493,6 +762,15 @@ def create_expense(
         if "Pedágio:" not in (final_notes or ""):
             toll_str = f"R$ {body.toll_amount:.2f}".replace(".", ",")
             final_notes = f"{final_notes or ''} · Pedágio: {toll_str}".strip(" ·")
+
+    km_dup_found = False
+    if is_km and _check_km_duplicate_for_values(db, current_user.id, body.expense_date, final_description):
+        km_dup_found = True
+        is_dup = True
+        if KM_DUPLICATE_TOOLTIP not in alerts_list:
+            alerts_list.append(KM_DUPLICATE_TOOLTIP)
+
+    final_audit_alerts = json.dumps(alerts_list, ensure_ascii=False) if alerts_list else None
 
     expense = models.Expense(
         user_id=current_user.id,
@@ -517,7 +795,7 @@ def create_expense(
     db.add(expense)
     db.commit()
     db.refresh(expense)
-    return _expense_out(expense)
+    return _expense_out(expense, km_dup_ids={expense.id} if km_dup_found else None)
 
 
 @router.get("/{expense_id}")
@@ -532,7 +810,8 @@ def get_expense(
     if not _can_view(expense, current_user):
         raise HTTPException(403, "Acesso negado")
 
-    return _expense_out(expense)
+    km_dup_ids = _find_km_duplicate_ids([expense], db)
+    return _expense_out(expense, km_dup_ids=km_dup_ids)
 
 
 @router.put("/{expense_id}")
@@ -671,9 +950,11 @@ def update_expense(
     for field, value in update_dict.items():
         setattr(expense, field, value)
     expense.updated_at = datetime.utcnow()
+    db.flush()
+    km_dup_ids = _find_km_duplicate_ids([expense], db)
     db.commit()
     db.refresh(expense)
-    res = _expense_out(expense)
+    res = _expense_out(expense, km_dup_ids=km_dup_ids)
     if reverted_to_approval:
         res["reverted_to_approval"] = True
     return res

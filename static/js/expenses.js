@@ -13,6 +13,149 @@ const ExpensesPage = {
   _tbodyClickBound: false,
   _mileageRates: null,
 
+  _BRAZIL_UFS: new Set([
+    'ac', 'al', 'ap', 'am', 'ba', 'ce', 'df', 'es', 'go',
+    'ma', 'mt', 'ms', 'mg', 'pa', 'pb', 'pr', 'pe', 'pi',
+    'rj', 'rn', 'rs', 'ro', 'rr', 'sc', 'sp', 'se', 'to'
+  ]),
+  _BRAZIL_STATES: new Set([
+    'acre', 'alagoas', 'amapa', 'amazonas', 'bahia', 'ceara',
+    'distrito federal', 'espirito santo', 'goias', 'maranhao',
+    'mato grosso', 'mato grosso do sul', 'minas gerais', 'para',
+    'paraiba', 'parana', 'pernambuco', 'piaui', 'rio de janeiro',
+    'rio grande do norte', 'rio grande do sul', 'rondonia', 'roraima',
+    'santa catarina', 'sao paulo', 'sergipe', 'tocantins'
+  ]),
+  _STREET_PREFIXES: [
+    'rua ', 'r ', 'avenida ', 'av ', 'rodovia ', 'rod ',
+    'estrada ', 'est ', 'alameda ', 'al ', 'praca ', 'pca ', 'travessa ', 'tv '
+  ],
+
+  normalizeText(text) {
+    if (!text) return '';
+    return String(text)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  },
+
+  _cleanAddressSegments(address, keepOriginalCase = false) {
+    const rawStr = String(address || '').trim();
+    if (!rawStr) return [];
+    const stripAccents = (s) => this.normalizeText(s);
+    const noCepRaw = rawStr.replace(/\b\d{5}-?\d{3}\b/g, '');
+    const rawParts = noCepRaw.split(',').map(p => p.replace(/^[\s\-]+|[\s\-]+$/g, '')).filter(Boolean);
+
+    let hadRegionMarker = false;
+    let cleaned = [];
+
+    for (let origPart of rawParts) {
+      let normPart = stripAccents(origPart);
+      if (!normPart || normPart === 'brasil' || normPart === 'brazil' || this._BRAZIL_UFS.has(normPart)) continue;
+      if (/^\d+$/.test(normPart)) continue;
+      if (normPart.startsWith('regiao ') || normPart.startsWith('microrregiao ') || normPart.startsWith('mesorregiao ')) {
+        hadRegionMarker = true;
+        continue;
+      }
+
+      const ufMatch = origPart.match(/(?:\s*[-/]\s*)([a-zA-Z]{2})$/);
+      if (ufMatch && this._BRAZIL_UFS.has(ufMatch[1].toLowerCase())) {
+        origPart = origPart.slice(0, ufMatch.index).replace(/[\s\-]+$/g, '').trim();
+        normPart = stripAccents(origPart);
+      }
+
+      if (!normPart || this._BRAZIL_UFS.has(normPart) || /^\d+$/.test(normPart)) continue;
+
+      if (origPart.includes(' - ')) {
+        const idx = origPart.indexOf(' - ');
+        const left = origPart.slice(0, idx).trim();
+        const right = origPart.slice(idx + 3).trim();
+        if (/^\d+$/.test(left) && right) {
+          origPart = right;
+          normPart = stripAccents(origPart);
+        }
+      }
+
+      if (normPart && normPart !== 'brasil' && normPart !== 'brazil') {
+        cleaned.push(keepOriginalCase ? origPart.trim() : normPart);
+      }
+    }
+
+    if (hadRegionMarker && cleaned.length >= 2 && this._BRAZIL_STATES.has(stripAccents(cleaned[cleaned.length - 1]))) {
+      cleaned.pop();
+    }
+
+    if (cleaned.length === 1 && cleaned[0].includes(' - ')) {
+      const idx = cleaned[0].indexOf(' - ');
+      const left = cleaned[0].slice(0, idx).trim();
+      const right = cleaned[0].slice(idx + 3).trim();
+      const leftNorm = stripAccents(left).replace(/\./g, '');
+      if (this._STREET_PREFIXES.some(p => leftNorm.startsWith(p)) && right) {
+        cleaned = [left, right];
+      }
+    }
+
+    return cleaned;
+  },
+
+  extractCity(address) {
+    const parts = this._cleanAddressSegments(address, false);
+    return parts.length > 0 ? parts[parts.length - 1] : '';
+  },
+
+  extractDisplayCity(address) {
+    const parts = this._cleanAddressSegments(address, true);
+    return parts.length > 0 ? parts[parts.length - 1] : String(address || '').trim();
+  },
+
+  _normalizeStreetToken(seg) {
+    return String(seg || '')
+      .replace(/\bav(?:\.(?=\s|$)|\b)/g, 'avenida')
+      .replace(/\br(?:\.(?=\s|$)|\b)/g, 'rua')
+      .replace(/\brod(?:\.(?=\s|$)|\b)/g, 'rodovia')
+      .replace(/\bdr(?:\.(?=\s|$)|\b)/g, 'doutor')
+      .replace(/\s+/g, ' ')
+      .trim();
+  },
+
+  isSameKmDestination(dest1, dest2) {
+    const n1 = this.normalizeText(dest1);
+    const n2 = this.normalizeText(dest2);
+    if (!n1 || !n2) return false;
+    if (n1 === n2) return true;
+
+    const c1 = this.extractCity(dest1);
+    const c2 = this.extractCity(dest2);
+    if (!c1 || !c2 || c1 !== c2) return false;
+
+    const parts1 = this._cleanAddressSegments(dest1, false);
+    const parts2 = this._cleanAddressSegments(dest2, false);
+    const spec1 = parts1.slice(0, -1).map(p => this._normalizeStreetToken(p)).filter(Boolean);
+    const spec2 = parts2.slice(0, -1).map(p => this._normalizeStreetToken(p)).filter(Boolean);
+
+    if (spec1.length === 0 || spec2.length === 0) return true;
+    return spec1[0] === spec2[0] || spec1[0].includes(spec2[0]) || spec2[0].includes(spec1[0]);
+  },
+
+  extractKmRoute(description) {
+    if (!description) return { origin: '', dest: '' };
+    const desc = String(description).trim();
+    const m = desc.match(/Quilometragem:\s*(.*?)\s*(?:→|->)\s*(.*?)\s*\(\s*\d+(?:[.,]\d+)?\s*km\b/i);
+    if (m) return { origin: m[1].trim(), dest: m[2].trim() };
+    if (desc.includes('→') || desc.includes('->')) {
+      const body = desc.replace(/^Quilometragem:\s*/i, '');
+      const sep = body.includes('→') ? '→' : '->';
+      const idx = body.indexOf(sep);
+      const orig = body.slice(0, idx).trim();
+      const rest = body.slice(idx + sep.length);
+      const dest = rest.split(/\s*\|\s*Pedágio:|\s*\(Ida e Volta\)/i)[0].trim();
+      return { origin: orig, dest };
+    }
+    return { origin: '', dest: '' };
+  },
+
   async ensureMileageRates() {
     if (this._mileageRates && this._mileageRates.length > 0) {
       return this._mileageRates;
@@ -925,11 +1068,14 @@ const ExpensesPage = {
       ? `<span class="receipt-icon" title="Ver comprovante" style="cursor:pointer;" onclick="ExpensesPage.viewReceipt('${escHtml((e.receipt_path || '').replace(/\\/g, '/'))}')">📎</span>`
       : (e.category_requires_nf ? '<span title="NF obrigatória!" style="color:var(--amber);">⚠️</span>' : '');
 
+    const kmDupMsg = e.duplicate_tooltip || ((e.audit_alerts || []).find(a => String(a).startsWith('Possível despesa duplicada')));
     let auditTooltip = '';
     if (e.has_alcohol && e.is_duplicate) {
-      auditTooltip = 'Auditoria: Bebida alcoólica e cupom duplicado detectados';
+      auditTooltip = kmDupMsg ? `Auditoria: Bebida alcoólica e ${kmDupMsg}` : 'Auditoria: Bebida alcoólica e cupom duplicado detectados';
     } else if (e.has_alcohol) {
       auditTooltip = 'Auditoria: Item suspeito de bebida alcoólica detectado';
+    } else if (e.is_km_duplicate || kmDupMsg) {
+      auditTooltip = kmDupMsg || 'Possível despesa duplicada: mesma cidade de partida, destino e data';
     } else if (e.is_duplicate) {
       auditTooltip = 'Auditoria: Cupom suspeito de duplicidade detectado';
     } else if (e.audit_alerts && e.audit_alerts.length > 0) {
@@ -1323,11 +1469,11 @@ const ExpensesPage = {
           <div class="detail-section" style="border-left:4px solid #ef4444;background:rgba(239,68,68,0.06);padding:14px 16px;border-radius:8px;margin-bottom:16px;">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
               <div style="font-weight:700;color:#b91c1c;font-size:14px;display:flex;align-items:center;gap:6px;">
-                <span style="font-size:18px;">⚠️</span> Auditoria do Comprovante (Azure AI)
+                <span style="font-size:18px;">⚠️</span> ${(e.is_km_duplicate || (e.category_name || '').toLowerCase().includes('quilometragem')) ? 'Auditoria de Quilometragem' : 'Auditoria do Comprovante (Azure AI)'}
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${e.has_alcohol ? '<span style="background:#fee2e2;color:#b91c1c;font-weight:700;font-size:11px;padding:2px 8px;border-radius:12px;border:1px solid #fca5a5;">Bebida Alcoólica</span>' : ''}
-                ${e.is_duplicate ? '<span style="background:#fef3c7;color:#b45309;font-weight:700;font-size:11px;padding:2px 8px;border-radius:12px;border:1px solid #fcd34d;">Cupom Duplicado</span>' : ''}
+                ${e.is_duplicate ? `<span style="background:#fef3c7;color:#b45309;font-weight:700;font-size:11px;padding:2px 8px;border-radius:12px;border:1px solid #fcd34d;">${e.is_km_duplicate ? 'Possível Duplicidade' : 'Cupom Duplicado'}</span>` : ''}
               </div>
             </div>
             ${(e.audit_alerts && e.audit_alerts.length > 0) ? `
@@ -1532,6 +1678,7 @@ const ExpensesPage = {
     });
     this._kmMap = null;   // reset leaflet map reference
     this._kmData = null;  // reset km calculation result
+    this._editingExpenseUserId = expense ? expense.user_id : null;
     this._currentAuditData = expense ? {
       alertas: expense.audit_alerts || [],
       has_alcohol: Boolean(expense.has_alcohol),
@@ -3891,6 +4038,54 @@ const ExpensesPage = {
       }
     }
 
+    if (isKm && submit && this._kmData) {
+      const originCity = this.extractCity(this._kmData.origin);
+      if (originCity && this._kmData.dest) {
+        const saveBtnPre = document.getElementById('save-submit-btn');
+        const prevBtnText = saveBtnPre.textContent;
+        saveBtnPre.disabled = true;
+        saveBtnPre.textContent = 'Verificando...';
+        let existingList = [];
+        const targetUid = this._editingExpenseUserId || App.user?.id;
+        try {
+          const isOtherUser = targetUid && App.user?.id && String(targetUid) !== String(App.user.id);
+          const params = isOtherUser
+            ? { scope: 'team', user_id: targetUid, date_from: date, date_to: date, limit: 100 }
+            : { scope: 'personal', date_from: date, date_to: date, limit: 100 };
+          const resExps = await Api.getExpenses(params);
+          existingList = (resExps && Array.isArray(resExps.items)) ? resExps.items : (this.loadedExpenses || []);
+        } catch (chkErr) {
+          existingList = this.loadedExpenses || [];
+        } finally {
+          saveBtnPre.disabled = false;
+          saveBtnPre.textContent = prevBtnText;
+        }
+
+        const dupKm = existingList.find(ex => {
+          if (!ex) return false;
+          if (id && String(ex.id) === String(id)) return false;
+          if (ex.status === 'rejeitado' || ex.status === 'cancelada') return false;
+          if (targetUid && ex.user_id && String(ex.user_id) !== String(targetUid)) return false;
+          if (String(ex.expense_date || '').slice(0, 10) !== String(date).slice(0, 10)) return false;
+          const exCatLower = (ex.category_name || '').toLowerCase();
+          const exDescLower = (ex.description || '').toLowerCase();
+          const exIsKm = exCatLower.includes('quilometragem') || exCatLower.includes('km') || exDescLower.startsWith('quilometragem:');
+          if (!exIsKm) return false;
+          const { origin: exOrig, dest: exDest } = this.extractKmRoute(ex.description);
+          return this.extractCity(exOrig) === originCity && this.isSameKmDestination(this._kmData.dest, exDest);
+        });
+
+        if (dupKm) {
+          const dispCity = this.extractDisplayCity(this._kmData.origin) || originCity;
+          const dispDest = this.extractDisplayCity(this._kmData.dest) || this._kmData.dest;
+          const confirmDupMsg = `⚠️ Possível despesa duplicada: já existe um lançamento de Quilometragem nesta data partindo de ${dispCity} para ${dispDest}. Deseja salvar mesmo assim?`;
+          if (!window.confirm(confirmDupMsg)) {
+            return;
+          }
+        }
+      }
+    }
+
 
     const saveBtn = document.getElementById('save-submit-btn');
     saveBtn.disabled = true;
@@ -4161,4 +4356,9 @@ function debounce(fn, ms) {
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
+function extractCity(address) {
+  return ExpensesPage.extractCity(address);
+}
+
+window.extractCity = extractCity;
 window.ExpensesPage = ExpensesPage;
