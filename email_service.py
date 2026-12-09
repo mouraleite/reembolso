@@ -26,6 +26,42 @@ def is_production() -> bool:
     )
 
 
+def _env(*names: str) -> str:
+    """Primeiro valor preenchido entre as variáveis de ambiente informadas."""
+    for name in names:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    return ""
+
+
+# Aceita os nomes do Reembolsos (AZURE_*) e, como alternativa, os mesmos nomes usados no
+# Integra (GRAPH_*), para dar para reaproveitar o aplicativo do Integra só copiando as variáveis.
+def _graph_tenant_id() -> str:
+    return _env("AZURE_TENANT_ID", "GRAPH_TENANT_ID")
+
+
+def _graph_client_id() -> str:
+    return _env("AZURE_CLIENT_ID", "GRAPH_CLIENT_ID")
+
+
+def _graph_client_secret() -> str:
+    return _env("AZURE_CLIENT_SECRET", "GRAPH_CLIENT_SECRET")
+
+
+def get_graph_default_sender() -> str:
+    """Caixa padrão (reserva) de envio pelo Graph: AZURE_MAIL_SENDER ou GRAPH_MAILBOX."""
+    return _env("AZURE_MAIL_SENDER", "GRAPH_MAILBOX")
+
+
+def get_preferred_sender() -> str:
+    """
+    Caixa de onde os e-mails devem sair (ex.: financeiro@). Se vazia, usa a caixa padrão.
+    Se o Exchange recusar o envio por ela (403), o e-mail sai pela caixa padrão com ela em cópia.
+    """
+    return _env("AZURE_MAIL_FROM")
+
+
 def get_sender_email() -> str:
     """
     Retorna o endereço do remetente obtido das variáveis de ambiente.
@@ -33,7 +69,8 @@ def get_sender_email() -> str:
     Nenhum e-mail fixo é mantido no código.
     """
     return (
-        os.environ.get("AZURE_MAIL_SENDER", "").strip() or
+        get_preferred_sender() or
+        get_graph_default_sender() or
         os.environ.get("SMTP_FROM", "").strip() or
         os.environ.get("SMTP_USER", "").strip()
     )
@@ -44,11 +81,10 @@ def is_graph_configured() -> bool:
     Verifica se todas as variáveis necessárias para envio via Microsoft Graph
     estão devidamente preenchidas no ambiente.
     """
-    tenant = os.environ.get("AZURE_TENANT_ID", "").strip()
-    client_id = os.environ.get("AZURE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("AZURE_CLIENT_SECRET", "").strip()
-    sender = os.environ.get("AZURE_MAIL_SENDER", "").strip()
-    return bool(tenant and client_id and client_secret and sender)
+    if os.environ.get("GRAPH_MAIL_ENABLED", "true").strip().lower() == "false":
+        return False
+    sender = get_preferred_sender() or get_graph_default_sender()
+    return bool(_graph_tenant_id() and _graph_client_id() and _graph_client_secret() and sender)
 
 
 def is_smtp_configured() -> bool:
@@ -86,9 +122,9 @@ def get_graph_access_token(force_refresh: bool = False) -> str:
         if not force_refresh and _token_cache["access_token"] and now < _token_cache["expires_at"]:
             return _token_cache["access_token"]
 
-        tenant_id = os.environ.get("AZURE_TENANT_ID", "").strip()
-        client_id = os.environ.get("AZURE_CLIENT_ID", "").strip()
-        client_secret = os.environ.get("AZURE_CLIENT_SECRET", "").strip()
+        tenant_id = _graph_tenant_id()
+        client_id = _graph_client_id()
+        client_secret = _graph_client_secret()
 
         if not (tenant_id and client_id and client_secret):
             raise ValueError(
@@ -158,6 +194,7 @@ def _send_graph_mail_upload_session(
     html_content: str,
     to_recipients: list[str],
     attachments: list[dict],
+    cc_recipients: list[str] = None,
 ) -> bool:
     """
     Envia e-mail com anexos grandes (> 3 MB, ou vários anexos que somados passam de 3 MB)
@@ -193,6 +230,8 @@ def _send_graph_mail_upload_session(
         },
         "toRecipients": recipients_payload
     }
+    if cc_recipients:
+        draft_body["ccRecipients"] = [{"emailAddress": {"address": e.strip()}} for e in cc_recipients if e and "@" in e]
 
     try:
         draft_resp = requests.post(draft_url, json=draft_body, headers=headers, timeout=25)
@@ -208,7 +247,7 @@ def _send_graph_mail_upload_session(
     if draft_resp.status_code == 403:
         err_msg = (
             f"Acesso negado (403 ErrorAccessDenied) ao criar mensagem no Graph via '{sender}': "
-            "a caixa informada em AZURE_MAIL_SENDER está fora da liberação do Exchange Online (Application Mail.Send / RBAC)."
+            "a caixa de envio está fora da liberação do Exchange Online (Application Mail.Send / RBAC)."
         )
         logger.error(err_msg)
         raise PermissionError(err_msg)
@@ -335,10 +374,12 @@ def _send_graph_mail(
     subject: str,
     html_content: str,
     to_recipients: list[str],
-    attachments: list[dict] = None
+    attachments: list[dict] = None,
+    sender: str = None,
+    cc_recipients: list[str] = None
 ) -> bool:
     """
-    Dispara e-mail via Microsoft Graph API POST /v1.0/users/{AZURE_MAIL_SENDER}/sendMail.
+    Dispara e-mail via Microsoft Graph API POST /v1.0/users/{sender}/sendMail.
     - Se houver anexo grande (> 3 MB), roteia automaticamente para Upload Session em blocos.
     - Sucesso esperado: HTTP 202 Accepted.
     - Tratamento de 401: renova o token (force_refresh=True) e tenta novamente 1 vez.
@@ -347,7 +388,7 @@ def _send_graph_mail(
     - Tratamento de 403 (ErrorAccessDenied): loga e lança PermissionError claro.
     - Nunca expõe ou loga tokens ou segredos.
     """
-    sender = os.environ.get("AZURE_MAIL_SENDER", "").strip()
+    sender = (sender or get_graph_default_sender()).strip()
     if not sender:
         raise ValueError("Variável de ambiente AZURE_MAIL_SENDER não está configurada.")
 
@@ -365,7 +406,8 @@ def _send_graph_mail(
                 subject=subject,
                 html_content=html_content,
                 to_recipients=to_recipients,
-                attachments=attachments
+                attachments=attachments,
+                cc_recipients=cc_recipients
             )
 
     recipients_payload = [
@@ -385,6 +427,8 @@ def _send_graph_mail(
         },
         "toRecipients": recipients_payload
     }
+    if cc_recipients:
+        message_payload["ccRecipients"] = [{"emailAddress": {"address": e.strip()}} for e in cc_recipients if e and "@" in e]
 
     if attachments:
         # Prepara anexos inline (apenas @odata.type, name, contentType e contentBytes)
@@ -435,7 +479,7 @@ def _send_graph_mail(
             if resp.status_code == 403:
                 err_msg = (
                     f"Acesso negado (403 ErrorAccessDenied) ao enviar e-mail a partir de '{sender}': "
-                    "a caixa informada na variável AZURE_MAIL_SENDER está fora da liberação ou sem o papel "
+                    "a caixa de envio está fora da liberação ou sem o papel "
                     "'Application Mail.Send' concedido no Exchange Online (RBAC para aplicativos)."
                 )
                 logger.error(err_msg)
@@ -541,6 +585,53 @@ def _send_smtp_mail(
         return False
 
 
+def _send_graph_with_preferred_sender(
+    subject: str,
+    html_content: str,
+    to_recipients: list[str],
+    attachments: list[dict] = None
+) -> bool:
+    """
+    Envia pela caixa preferida (AZURE_MAIL_FROM, ex.: financeiro@). Se o Exchange recusar (403,
+    caixa não liberada para o aplicativo), reenvia pela caixa padrão (AZURE_MAIL_SENDER) com a
+    caixa preferida em cópia, do mesmo jeito que o Integra faz.
+    """
+    preferred = get_preferred_sender()
+    default = get_graph_default_sender()
+
+    if not preferred or not default or preferred.lower() == default.lower():
+        return _send_graph_mail(
+            subject=subject,
+            html_content=html_content,
+            to_recipients=to_recipients,
+            attachments=attachments,
+            sender=preferred or default
+        )
+
+    try:
+        return _send_graph_mail(
+            subject=subject,
+            html_content=html_content,
+            to_recipients=to_recipients,
+            attachments=attachments,
+            sender=preferred
+        )
+    except PermissionError as exc:
+        logger.warning(
+            f"Envio por '{preferred}' recusado pelo Exchange ({exc}). "
+            f"Reenviando pela caixa padrão '{default}' com '{preferred}' em cópia."
+        )
+        cc = [] if preferred.lower() in [r.lower() for r in to_recipients] else [preferred]
+        return _send_graph_mail(
+            subject=subject,
+            html_content=html_content,
+            to_recipients=to_recipients,
+            attachments=attachments,
+            sender=default,
+            cc_recipients=cc
+        )
+
+
 # ==============================================================================
 # DISPATCHER PRINCIPAL
 # ==============================================================================
@@ -564,7 +655,7 @@ def send_email(
         return False
 
     if is_graph_configured():
-        return _send_graph_mail(
+        return _send_graph_with_preferred_sender(
             subject=subject,
             html_content=html_content,
             to_recipients=valid_recipients,
