@@ -123,3 +123,38 @@ def send_user_push(
             logger.error(f"[WebPush] Erro ao limpar inscrições expiradas: {e}")
 
     return sent_count
+
+
+def notify_user_safe(user_id: Optional[int], title: str, message: str, url: str = "/") -> int:
+    """Envia push ao colaborador usando uma sessão própria, sem nunca derrubar a operação principal."""
+    if not user_id:
+        return 0
+    try:
+        from database import SessionLocal
+        db_bg = SessionLocal()
+        try:
+            return send_user_push(db=db_bg, user_id=user_id, title=title, message=message, url=url)
+        finally:
+            db_bg.close()
+    except Exception as e:
+        logger.error(f"[Push] Erro ao enviar push para usuário {user_id}: {e}")
+        return 0
+
+
+def notify_expense_paid(expense) -> int:
+    """Gatilho: despesa paga."""
+    try:
+        desc = getattr(expense, "provider", None) or getattr(expense, "description", "") or ""
+        amount = float(getattr(expense, "amount", 0) or 0)
+        message = f"Sua despesa #{expense.id} ({desc} - R$ {amount:.2f}) foi paga."
+        return notify_user_safe(expense.user_id, "Reembolso Pago — Moura Leite", message, url="/#expenses")
+    except Exception as e:
+        logger.error(f"[Push] Erro ao preparar push de pagamento: {e}")
+        return 0
+
+
+def notify_report_generated(user_id: int, report_name: str = "") -> int:
+    """Gatilho: relatório de reembolso gerado."""
+    extra = f" ({report_name})" if report_name else ""
+    message = f"Seu relatório de reembolso{extra} foi gerado. Acesse o sistema para consultar."
+    return notify_user_safe(user_id, "Relatório de Reembolso Gerado — Moura Leite", message, url="/#exports")

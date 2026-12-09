@@ -1998,6 +1998,7 @@ def pay_expense_sienge(
     if not exp:
         raise HTTPException(404, "Despesa não encontrada.")
 
+    was_paid = exp.status == models.ExpenseStatus.pago
     exp.status = models.ExpenseStatus.pago
     exp.paid_at = datetime.utcnow()
     exp.paid_by = current_user.id
@@ -2013,6 +2014,10 @@ def pay_expense_sienge(
     db.add(audit)
     db.commit()
     db.refresh(exp)
+
+    if not was_paid:
+        from services.push_notifications import notify_expense_paid
+        notify_expense_paid(exp)
 
     return {
         "success": True,

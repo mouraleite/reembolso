@@ -824,6 +824,13 @@ def sync_expense_sienge_payment(
         db.commit()
         db.refresh(expense)
 
+        if previous_status != "pago":
+            try:
+                from services.push_notifications import notify_expense_paid
+                notify_expense_paid(expense)
+            except Exception as push_err:
+                print(f"[Sienge] aviso: push de pagamento não enviado: {push_err}")
+
         return {
             "success": True,
             "updated": (previous_status != "pago"),

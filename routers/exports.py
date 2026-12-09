@@ -453,6 +453,26 @@ def create_export(
             except Exception as zip_err:
                 print(f"[exports] erro ao gerar pacote zip: {zip_err}")
 
+        # Push no celular: avisa cada colaborador que teve relatório gerado (uma vez por pessoa)
+        try:
+            from services.push_notifications import notify_report_generated
+            notified = {}
+            for ex in created_exports:
+                uids = set()
+                if getattr(ex, 'target_user_id', None):
+                    uids.add(ex.target_user_id)
+                if getattr(ex, 'expense_user_ids', None):
+                    try:
+                        uids.update(int(u) for u in json.loads(ex.expense_user_ids) if u)
+                    except Exception:
+                        pass
+                for uid in uids:
+                    notified.setdefault(uid, ex.name)
+            for uid, rep_name in notified.items():
+                notify_report_generated(uid, rep_name)
+        except Exception as push_err:
+            print(f"[exports] aviso: push de relatório não enviado: {push_err}")
+
         res = _export_dict(created_exports[0])
         res["exports"] = [_export_dict(e) for e in created_exports]
         res["count"] = len(created_exports)
