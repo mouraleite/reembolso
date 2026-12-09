@@ -35,22 +35,30 @@ def _env(*names: str) -> str:
     return ""
 
 
-# Aceita os nomes do Reembolsos (AZURE_*) e, como alternativa, os mesmos nomes usados no
-# Integra (GRAPH_*), para dar para reaproveitar o aplicativo do Integra só copiando as variáveis.
+# O login pela Microsoft (routers/auth.py) usa AZURE_TENANT_ID, AZURE_CLIENT_ID e AZURE_CLIENT_SECRET,
+# então elas não podem ser apagadas. Para o e-mail dá para usar outro aplicativo (ex.: o do Integra)
+# cadastrando GRAPH_TENANT_ID, GRAPH_CLIENT_ID e GRAPH_CLIENT_SECRET: com as três preenchidas, o e-mail
+# usa esse conjunto; senão, usa o mesmo aplicativo do login (AZURE_*).
+def _use_graph_app() -> bool:
+    return bool(_env("GRAPH_TENANT_ID") and _env("GRAPH_CLIENT_ID") and _env("GRAPH_CLIENT_SECRET"))
+
+
 def _graph_tenant_id() -> str:
-    return _env("AZURE_TENANT_ID", "GRAPH_TENANT_ID")
+    return _env("GRAPH_TENANT_ID") if _use_graph_app() else _env("AZURE_TENANT_ID")
 
 
 def _graph_client_id() -> str:
-    return _env("AZURE_CLIENT_ID", "GRAPH_CLIENT_ID")
+    return _env("GRAPH_CLIENT_ID") if _use_graph_app() else _env("AZURE_CLIENT_ID")
 
 
 def _graph_client_secret() -> str:
-    return _env("AZURE_CLIENT_SECRET", "GRAPH_CLIENT_SECRET")
+    return _env("GRAPH_CLIENT_SECRET") if _use_graph_app() else _env("AZURE_CLIENT_SECRET")
 
 
 def get_graph_default_sender() -> str:
-    """Caixa padrão (reserva) de envio pelo Graph: AZURE_MAIL_SENDER ou GRAPH_MAILBOX."""
+    """Caixa padrão (reserva) de envio pelo Graph."""
+    if _use_graph_app():
+        return _env("GRAPH_MAILBOX", "AZURE_MAIL_SENDER")
     return _env("AZURE_MAIL_SENDER", "GRAPH_MAILBOX")
 
 
