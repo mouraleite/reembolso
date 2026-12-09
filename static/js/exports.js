@@ -318,7 +318,7 @@ const ExportsPage = {
     }
 
     const count = ids.length;
-    const confirmMsg = `Deseja enviar por e-mail os ${count} relatório(s) selecionado(s) para os respectivos usuários com o PDF anexado?`;
+    const confirmMsg = `Deseja enviar por e-mail os ${count} relatório(s) selecionado(s) para os respectivos usuários com o PDF anexado? Quem tiver mais de um relatório (ex.: Parceria Avaré) recebe um único e-mail com todos os PDFs.`;
     if (!confirm(confirmMsg)) return;
 
     const btn = document.getElementById('btn-bulk-email-export');
@@ -342,11 +342,17 @@ const ExportsPage = {
       const masterCb = document.getElementById('select-all-exp-exp');
       if (masterCb) masterCb.checked = false;
 
-      this._filterAndRenderExports();
+      if (res.failed) {
+        // Envio parcial: recarrega a lista para mostrar exatamente quais foram enviados
+        await this.loadExports();
+      } else {
+        this._filterAndRenderExports();
+      }
 
       const successMsg = res.message || `${res.sent || count} relatório(s) enviado(s) por e-mail com sucesso!`;
-      if (typeof toast === 'function') toast(successMsg, 'success');
-      else if (typeof Toast !== 'undefined') Toast.show(successMsg, 'success');
+      const level = res.failed ? 'warning' : 'success';
+      if (typeof toast === 'function') toast(successMsg, level);
+      else if (typeof Toast !== 'undefined') Toast.show(successMsg, level);
       else alert(successMsg);
     } catch (err) {
       const errMsg = err.message || "Erro ao enviar e-mails em massa.";

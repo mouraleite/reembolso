@@ -864,6 +864,69 @@ def send_export_email(
     }
 
 
+def _render_report_email(db: Session, target_user, report_names: list, ref_dt):
+    """Monta assunto, corpo e texto de pagamento do e-mail de relatório(s) usando o modelo 'payment_date'."""
+    sched = db.query(models.PaymentSchedule).filter(
+        models.PaymentSchedule.year == ref_dt.year,
+        models.PaymentSchedule.month == ref_dt.month
+    ).first()
+
+    if sched and sched.payment_date:
+        fmt_date = sched.payment_date.strftime('%d/%m/%Y')
+        payment_info_text = f"O pagamento será realizado no dia {fmt_date}."
+    else:
+        fmt_date = "em breve"
+        payment_info_text = "O pagamento será realizado em breve."
+
+    fmt_approval = sched.approval_date.strftime('%d/%m/%Y') if (sched and sched.approval_date) else ""
+    fmt_closing = sched.closing_date.strftime('%d/%m/%Y') if (sched and sched.closing_date) else ""
+    names_text = ", ".join(n or "" for n in report_names)
+
+    def _fill(text: str) -> str:
+        return (text or "").replace("{nome_usuario}", target_user.name or "")\
+                           .replace("{nome_relatorio}", names_text)\
+                           .replace("{data_pagamento}", fmt_date)\
+                           .replace("{data_fechamento}", fmt_closing)\
+                           .replace("{data_aprovação}", fmt_approval)\
+                           .replace("{data_aprovacao}", fmt_approval)\
+                           .replace("{mes_ano}", f"{ref_dt.month:02d}/{ref_dt.year}")
+
+    tmpl = db.query(models.EmailTemplate).filter(models.EmailTemplate.key == "payment_date").first()
+    if tmpl:
+        email_title = _fill(tmpl.subject)
+        email_body = _fill(tmpl.body)
+        if len(report_names) > 1:
+            email_body = email_body.replace(
+                "Segue relatório de reembolso",
+                f"Seguem {len(report_names)} relatórios de reembolso"
+            )
+    else:
+        email_title = f"Reembolso ({names_text})"
+        intro = (
+            "Segue relatório de reembolso de despesas para sua conferência."
+            if len(report_names) == 1 else
+            f"Seguem {len(report_names)} relatórios de reembolso de despesas para sua conferência."
+        )
+        email_body = (
+            f"Olá {target_user.name},\n\n"
+            f"{intro}\n"
+            f"{payment_info_text}\n\n"
+            f"Nos avise qualquer divergência.\n\n"
+            f"Atenciosamente,\n"
+            f"Moura Leite Loteamentos"
+        )
+    return email_title, email_body, payment_info_text
+
+
+def _export_target_user(db: Session, export):
+    target_user = getattr(export, 'target_user', None)
+    if not target_user and getattr(export, 'target_user_id', None):
+        target_user = db.query(models.User).filter(models.User.id == export.target_user_id).first()
+    if not target_user:
+        target_user = export.creator
+    return target_user
+
+
 @router.post("/bulk-send-emails")
 def bulk_send_export_emails(
     body: schemas.BulkExportEmailRequest,
@@ -876,7 +939,7 @@ def bulk_send_export_emails(
     if not body.export_ids:
         raise HTTPException(400, "Nenhum relatório selecionado.")
 
-    exports = db.query(models.Export).filter(models.Export.id.in_(body.export_ids)).all()
+    exports = db.query(models.Export).filter(models.Export.id.in_(body.export_ids)).order_by(models.Export.id).all()
     if not exports:
         raise HTTPException(404, "Nenhum relatório encontrado para os IDs fornecidos.")
 
@@ -884,122 +947,99 @@ def bulk_send_export_emails(
     now_utc = dt_cls.utcnow()
     sent_count = 0
     failed_count = 0
+    emails_count = 0
+    errors = []
 
-    for idx, export in enumerate(exports):
-        target_user = getattr(export, 'target_user', None)
-        if not target_user and getattr(export, 'target_user_id', None):
-            target_user = db.query(models.User).filter(models.User.id == export.target_user_id).first()
-        if not target_user:
-            target_user = export.creator
-
+    # Agrupa os relatórios por colaborador: quem tem vários relatórios (ex.: Parceria Avaré
+    # separada, ou mais de uma empresa) recebe um único e-mail com todos os PDFs anexados.
+    groups = {}
+    for export in exports:
+        target_user = _export_target_user(db, export)
         if not target_user or not target_user.email:
             failed_count += 1
+            errors.append(f"{export.name}: colaborador sem e-mail cadastrado")
             continue
+        key = target_user.email.strip().lower()
+        groups.setdefault(key, {"user": target_user, "exports": []})["exports"].append(export)
 
-        ref_dt = export.created_at or now_utc
-        sched = db.query(models.PaymentSchedule).filter(
-            models.PaymentSchedule.year == ref_dt.year,
-            models.PaymentSchedule.month == ref_dt.month
-        ).first()
-
-        if sched and sched.payment_date:
-            fmt_date = sched.payment_date.strftime('%d/%m/%Y')
-            payment_info_text = f"O pagamento será realizado no dia {fmt_date}."
-        else:
-            fmt_date = "em breve"
-            payment_info_text = "O pagamento será realizado em breve."
-
-        fmt_approval = sched.approval_date.strftime('%d/%m/%Y') if (sched and sched.approval_date) else ""
-        fmt_closing = sched.closing_date.strftime('%d/%m/%Y') if (sched and sched.closing_date) else ""
-
-        tmpl = db.query(models.EmailTemplate).filter(models.EmailTemplate.key == "payment_date").first()
-        if tmpl:
-            email_title = tmpl.subject.replace("{nome_usuario}", target_user.name or "")\
-                                      .replace("{nome_relatorio}", export.name or "")\
-                                      .replace("{data_pagamento}", fmt_date)\
-                                      .replace("{data_fechamento}", fmt_closing)\
-                                      .replace("{data_aprovação}", fmt_approval)\
-                                      .replace("{data_aprovacao}", fmt_approval)\
-                                      .replace("{mes_ano}", f"{ref_dt.month:02d}/{ref_dt.year}")
-            email_body = tmpl.body.replace("{nome_usuario}", target_user.name or "")\
-                                  .replace("{nome_relatorio}", export.name or "")\
-                                  .replace("{data_pagamento}", fmt_date)\
-                                  .replace("{data_fechamento}", fmt_closing)\
-                                  .replace("{data_aprovação}", fmt_approval)\
-                                  .replace("{data_aprovacao}", fmt_approval)\
-                                  .replace("{mes_ano}", f"{ref_dt.month:02d}/{ref_dt.year}")
-        else:
-            email_title = f"Reembolso ({export.name})"
-            email_body = (
-                f"Olá {target_user.name},\n\n"
-                f"Segue relatório de reembolso de despesas para sua conferência.\n"
-                f"{payment_info_text}\n\n"
-                f"Nos avise qualquer divergência.\n\n"
-                f"Atenciosamente,\n"
-                f"Moura Leite Loteamentos"
-            )
+    group_list = list(groups.values())
+    for idx, grp in enumerate(group_list):
+        target_user = grp["user"]
+        grp_exports = grp["exports"]
+        report_names = [e.name for e in grp_exports]
+        ref_dt = max((e.created_at or now_utc) for e in grp_exports)
+        email_title, email_body, payment_info_text = _render_report_email(db, target_user, report_names, ref_dt)
 
         try:
             sent = send_report_email(
                 user_name=target_user.name,
                 user_email=target_user.email,
-                report_name=export.name,
-                pdf_path=export.file_path,
                 payment_info_text=payment_info_text,
                 custom_subject=email_title,
-                custom_body=email_body
+                custom_body=email_body,
+                reports=[{"name": e.name, "pdf_path": e.file_path} for e in grp_exports]
             )
             if not sent:
-                failed += 1
-                errors.append(f"{export.name}: Falha no envio para {target_user.email}")
+                failed_count += len(grp_exports)
+                errors.append(f"{', '.join(report_names)}: falha no envio para {target_user.email}")
                 continue
-        except PermissionError as pe:
-            logger.error(f"Erro de permissão no envio em massa de {export.name}: {pe}")
-            failed += 1
-            errors.append(f"{export.name}: {pe}")
-            continue
         except Exception as exc:
-            logger.error(f"Erro ao enviar e-mail de {export.name} para {target_user.email}: {exc}")
-            failed += 1
-            errors.append(f"{export.name}: {exc}")
+            print(f"[bulk_send_export_emails] Erro ao enviar para {target_user.email}: {exc}")
+            failed_count += len(grp_exports)
+            errors.append(f"{', '.join(report_names)}: {exc}")
             continue
 
+        for export in grp_exports:
+            export.email_sent = True
+            export.email_sent_at = now_utc
 
-        export.email_sent = True
-        export.email_sent_at = now_utc
+            linked_expenses = db.query(models.Expense).filter(models.Expense.export_id == export.id).all()
+            if not linked_expenses and getattr(export, 'target_user_id', None):
+                linked_expenses = db.query(models.Expense).filter(
+                    models.Expense.user_id == export.target_user_id,
+                    models.Expense.status == models.ExpenseStatus.finalizado
+                ).all()
+            for exp in linked_expenses:
+                exp.email_sent = True
 
-        linked_expenses = db.query(models.Expense).filter(models.Expense.export_id == export.id).all()
-        if not linked_expenses and getattr(export, 'target_user_id', None):
-            linked_expenses = db.query(models.Expense).filter(
-                models.Expense.user_id == export.target_user_id,
-                models.Expense.status == models.ExpenseStatus.finalizado
-            ).all()
-        for exp in linked_expenses:
-            exp.email_sent = True
-
+        names_desc = "', '".join(report_names)
         audit = models.AuditLog(
             action="EMAIL_REPORT_BULK",
             target_email=target_user.email,
             admin_id=current_user.id,
             admin_name=current_user.name,
             status="sucesso",
-            details=f"Relatório '{export.name}' enviado em lote para {target_user.email}"
+            details=(
+                f"Relatório '{names_desc}' enviado em lote para {target_user.email}"
+                if len(report_names) == 1 else
+                f"{len(report_names)} relatórios ('{names_desc}') enviados em um único e-mail para {target_user.email}"
+            )
         )
         db.add(audit)
-        sent_count += 1
+        sent_count += len(grp_exports)
+        emails_count += 1
 
         # Espaçar envios em lote para respeitar a taxa do Exchange Online (~30 e-mails/minuto = 1 a cada 2s)
-        if idx < len(exports) - 1:
+        if idx < len(group_list) - 1:
             time.sleep(2.0)
 
     db.commit()
+
+    if sent_count == 0 and failed_count:
+        raise HTTPException(500, "Nenhum relatório foi enviado. " + "; ".join(errors))
+
+    message = f"{sent_count} relatório(s) enviado(s) em {emails_count} e-mail(s) com sucesso!"
+    if failed_count:
+        message += f" {failed_count} não enviado(s): " + "; ".join(errors)
 
     return {
         "success": True,
         "total": len(exports),
         "sent": sent_count,
         "failed": failed_count,
-        "message": f"{sent_count} relatório(s) enviado(s) por e-mail com sucesso!"
+        "emails": emails_count,
+        "errors": errors or None,
+        "message": message
     }
 
 

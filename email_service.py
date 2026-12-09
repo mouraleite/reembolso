@@ -131,21 +131,42 @@ def get_graph_access_token(force_refresh: bool = False) -> str:
 # ==============================================================================
 # MICROSOFT GRAPH API: UPLOAD EM PARTES PARA ANEXOS GRANDES (> 3 MB)
 # ==============================================================================
+INLINE_ATTACHMENT_LIMIT = 3 * 1024 * 1024  # Limite do Graph para anexo enviado direto no corpo da requisição
+
+
+def _attachment_size(att: dict) -> int:
+    raw = att.get("raw_bytes")
+    if att.get("size") is not None:
+        return int(att["size"])
+    if raw:
+        return len(raw)
+    cb = att.get("contentBytes") or ""
+    return (len(cb) * 3) // 4
+
+
+def _attachment_bytes(att: dict) -> bytes:
+    raw = att.get("raw_bytes")
+    if raw:
+        return raw
+    cb = att.get("contentBytes") or ""
+    return base64.b64decode(cb) if cb else b""
+
+
 def _send_graph_mail_upload_session(
     sender: str,
     subject: str,
     html_content: str,
     to_recipients: list[str],
-    attachment_name: str,
-    attachment_bytes: bytes,
-    content_type: str = "application/pdf"
+    attachments: list[dict],
 ) -> bool:
     """
-    Envia e-mail com anexo grande (> 3 MB) via Microsoft Graph API usando Upload Session:
+    Envia e-mail com anexos grandes (> 3 MB, ou vários anexos que somados passam de 3 MB)
+    via Microsoft Graph API:
     1. Cria mensagem como rascunho: POST /v1.0/users/{sender}/messages
-    2. Cria sessão de upload: POST /v1.0/users/{sender}/messages/{id}/attachments/createUploadSession
-    3. Faz upload dos blocos (múltiplos de 320 KiB): PUT {uploadUrl} com Content-Range
-    4. Dispara a mensagem: POST /v1.0/users/{sender}/messages/{id}/send
+    2. Para cada anexo:
+       - até 3 MB: POST /v1.0/users/{sender}/messages/{id}/attachments
+       - acima de 3 MB: createUploadSession + upload em blocos (múltiplos de 320 KiB)
+    3. Dispara a mensagem: POST /v1.0/users/{sender}/messages/{id}/send
     """
     recipients_payload = [
         {"emailAddress": {"address": email.strip()}}
@@ -201,69 +222,94 @@ def _send_graph_mail_upload_session(
         logger.error("ID do rascunho não retornado pelo Microsoft Graph.")
         return False
 
-    total_size = len(attachment_bytes)
+    message_url = f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}"
 
-    # 2. Criar Sessão de Upload para o anexo
-    session_url = f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}/attachments/createUploadSession"
-    session_payload = {
-        "AttachmentItem": {
-            "attachmentType": "file",
-            "name": attachment_name,
-            "size": total_size,
-            "contentType": content_type
-        }
-    }
+    def _discard_draft():
+        try:
+            requests.delete(message_url, headers=headers, timeout=10)
+        except Exception:
+            pass
 
+    total_size = 0
     try:
-        sess_resp = requests.post(session_url, json=session_payload, headers=headers, timeout=25)
-        if sess_resp.status_code not in (200, 201):
-            logger.error(f"Falha ao criar sessão de upload no Graph (HTTP {sess_resp.status_code}): {sess_resp.text}")
-            try:
-                requests.delete(f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}", headers=headers, timeout=10)
-            except Exception:
-                pass
-            return False
+        # 2. Anexar cada arquivo ao rascunho
+        for att in attachments:
+            att_name = att.get("name", "relatorio.pdf")
+            content_type = att.get("contentType", "application/pdf")
+            att_bytes = _attachment_bytes(att)
+            att_size = len(att_bytes)
+            if not att_size:
+                continue
+            total_size += att_size
 
-        upload_url = sess_resp.json().get("uploadUrl")
-        if not upload_url:
-            logger.error("URL da sessão de upload não retornada pelo Graph.")
-            try:
-                requests.delete(f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}", headers=headers, timeout=10)
-            except Exception:
-                pass
-            return False
+            if att_size <= INLINE_ATTACHMENT_LIMIT:
+                small_resp = requests.post(
+                    f"{message_url}/attachments",
+                    json={
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "name": att_name,
+                        "contentType": content_type,
+                        "contentBytes": base64.b64encode(att_bytes).decode("utf-8"),
+                    },
+                    headers=headers,
+                    timeout=35,
+                )
+                if small_resp.status_code not in (200, 201):
+                    logger.error(f"Falha ao anexar '{att_name}' no Graph (HTTP {small_resp.status_code}): {small_resp.text}")
+                    _discard_draft()
+                    return False
+                continue
 
-        # 3. Upload em blocos (múltiplos de 320 KiB = 327.680 bytes)
-        CHUNK_SIZE = 320 * 1024
-        offset = 0
-
-        while offset < total_size:
-            chunk = attachment_bytes[offset:offset + CHUNK_SIZE]
-            chunk_len = len(chunk)
-            range_header = f"bytes {offset}-{offset + chunk_len - 1}/{total_size}"
-
-            chunk_headers = {
-                "Content-Length": str(chunk_len),
-                "Content-Range": range_header
-            }
-
-            chunk_resp = requests.put(upload_url, data=chunk, headers=chunk_headers, timeout=35)
-            if chunk_resp.status_code not in (200, 201, 202):
-                logger.error(f"Falha ao enviar bloco de anexo grande no Graph (HTTP {chunk_resp.status_code}): {chunk_resp.text}")
-                try:
-                    requests.delete(f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}", headers=headers, timeout=10)
-                except Exception:
-                    pass
+            sess_resp = requests.post(
+                f"{message_url}/attachments/createUploadSession",
+                json={
+                    "AttachmentItem": {
+                        "attachmentType": "file",
+                        "name": att_name,
+                        "size": att_size,
+                        "contentType": content_type
+                    }
+                },
+                headers=headers,
+                timeout=25,
+            )
+            if sess_resp.status_code not in (200, 201):
+                logger.error(f"Falha ao criar sessão de upload no Graph (HTTP {sess_resp.status_code}): {sess_resp.text}")
+                _discard_draft()
                 return False
 
-            offset += chunk_len
+            upload_url = sess_resp.json().get("uploadUrl")
+            if not upload_url:
+                logger.error("URL da sessão de upload não retornada pelo Graph.")
+                _discard_draft()
+                return False
 
-        # 4. Enviar a mensagem com anexo completo anexado
-        send_url = f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}/send"
+            # Upload em blocos (múltiplos de 320 KiB = 327.680 bytes)
+            CHUNK_SIZE = 320 * 1024
+            offset = 0
+            while offset < att_size:
+                chunk = att_bytes[offset:offset + CHUNK_SIZE]
+                chunk_len = len(chunk)
+                chunk_headers = {
+                    "Content-Length": str(chunk_len),
+                    "Content-Range": f"bytes {offset}-{offset + chunk_len - 1}/{att_size}"
+                }
+                chunk_resp = requests.put(upload_url, data=chunk, headers=chunk_headers, timeout=35)
+                if chunk_resp.status_code not in (200, 201, 202):
+                    logger.error(f"Falha ao enviar bloco de anexo grande no Graph (HTTP {chunk_resp.status_code}): {chunk_resp.text}")
+                    _discard_draft()
+                    return False
+                offset += chunk_len
+
+        # 3. Enviar a mensagem com todos os anexos
+        send_url = f"{message_url}/send"
         send_resp = requests.post(send_url, headers=headers, timeout=25)
 
         if send_resp.status_code in (200, 202, 204):
-            logger.info(f"E-mail com anexo grande ({total_size / (1024*1024):.2f} MB) enviado com sucesso via Graph para {to_recipients}")
+            logger.info(
+                f"E-mail com {len(attachments)} anexo(s) ({total_size / (1024*1024):.2f} MB) "
+                f"enviado com sucesso via Graph para {to_recipients}"
+            )
             return True
 
         if send_resp.status_code == 429:
@@ -273,15 +319,12 @@ def _send_graph_mail_upload_session(
             if send_retry.status_code in (200, 202, 204):
                 return True
 
-        logger.error(f"Falha ao disparar mensagem com anexo grande no Graph (HTTP {send_resp.status_code}): {send_resp.text}")
+        logger.error(f"Falha ao disparar mensagem com anexos no Graph (HTTP {send_resp.status_code}): {send_resp.text}")
         return False
 
     except Exception as exc:
-        logger.error(f"Exceção durante upload de anexo grande no Graph: {exc}. Envio não será repetido para evitar duplicidade.")
-        try:
-            requests.delete(f"https://graph.microsoft.com/v1.0/users/{sender}/messages/{message_id}", headers=headers, timeout=10)
-        except Exception:
-            pass
+        logger.error(f"Exceção durante upload de anexos no Graph: {exc}. Envio não será repetido para evitar duplicidade.")
+        _discard_draft()
         return False
 
 
@@ -308,22 +351,22 @@ def _send_graph_mail(
     if not sender:
         raise ValueError("Variável de ambiente AZURE_MAIL_SENDER não está configurada.")
 
-    # Verificar se algum anexo é maior que 3 MB (requer upload em partes)
+    # Anexo maior que 3 MB, ou vários anexos que somados passam de 3 MB, não cabem
+    # numa única chamada sendMail: monta a mensagem como rascunho e anexa um a um.
     if attachments:
-        for att in attachments:
-            raw_bytes = att.get("raw_bytes")
-            size = att.get("size", len(raw_bytes) if raw_bytes else 0)
-            if raw_bytes and size > 3 * 1024 * 1024:
-                logger.info(f"Anexo '{att.get('name')}' possui {size / (1024*1024):.2f} MB (> 3 MB). Utilizando Upload Session do Microsoft Graph.")
-                return _send_graph_mail_upload_session(
-                    sender=sender,
-                    subject=subject,
-                    html_content=html_content,
-                    to_recipients=to_recipients,
-                    attachment_name=att.get("name", "relatorio.pdf"),
-                    attachment_bytes=raw_bytes,
-                    content_type=att.get("contentType", "application/pdf")
-                )
+        sizes = [_attachment_size(att) for att in attachments]
+        if any(s > INLINE_ATTACHMENT_LIMIT for s in sizes) or sum(sizes) > INLINE_ATTACHMENT_LIMIT:
+            logger.info(
+                f"{len(attachments)} anexo(s) somando {sum(sizes) / (1024*1024):.2f} MB. "
+                "Utilizando rascunho + Upload Session do Microsoft Graph."
+            )
+            return _send_graph_mail_upload_session(
+                sender=sender,
+                subject=subject,
+                html_content=html_content,
+                to_recipients=to_recipients,
+                attachments=attachments
+            )
 
     recipients_payload = [
         {"emailAddress": {"address": email.strip()}}
@@ -351,7 +394,7 @@ def _send_graph_mail(
                 "@odata.type": "#microsoft.graph.fileAttachment",
                 "name": att.get("name", "anexo.pdf"),
                 "contentType": att.get("contentType", "application/pdf"),
-                "contentBytes": att.get("contentBytes", "")
+                "contentBytes": att.get("contentBytes") or base64.b64encode(_attachment_bytes(att)).decode("utf-8")
             }
             clean_attachments.append(clean_att)
         message_payload["attachments"] = clean_attachments
@@ -659,30 +702,64 @@ def send_rejection_email(
     )
 
 
+def _resolve_pdf_path(pdf_path: str) -> str | None:
+    if not pdf_path:
+        return None
+    for p in (pdf_path, os.path.join("/tmp", pdf_path.lstrip("/")), os.path.join("/tmp/exports", os.path.basename(pdf_path))):
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def _pdf_attachment_name(report_name: str, used: set) -> str:
+    safe_name = "".join(c for c in (report_name or "Relatorio") if c.isalnum() or c in (" ", "-", "_", ".")).strip() or "Relatorio"
+    if safe_name.lower().endswith(".pdf"):
+        safe_name = safe_name[:-4]
+    candidate = f"{safe_name}.pdf"
+    n = 2
+    while candidate.lower() in used:
+        candidate = f"{safe_name} ({n}).pdf"
+        n += 1
+    used.add(candidate.lower())
+    return candidate
+
+
 def send_report_email(
     user_name: str,
     user_email: str,
-    report_name: str,
+    report_name: str = None,
     pdf_path: str = None,
     payment_info_text: str = "O pagamento será realizado em breve.",
     custom_subject: str = None,
-    custom_body: str = None
+    custom_body: str = None,
+    reports: list[dict] = None
 ) -> bool:
     """
-    Envia relatório consolidado por e-mail com o arquivo PDF anexado.
-    - Se o PDF tiver até 3 MB, anexa diretamente em Base64 no sendMail.
-    - Se for maior que 3 MB, realiza upload em partes via Upload Session do Microsoft Graph.
+    Envia relatório(s) de reembolso por e-mail com os PDFs anexados.
+    - Um relatório: informe report_name e pdf_path.
+    - Vários relatórios do mesmo colaborador (ex.: Parceria Avaré separada) num só e-mail:
+      informe reports=[{"name": ..., "pdf_path": ...}, ...].
+    - Anexos até 3 MB (somados) vão direto no sendMail; acima disso, rascunho + Upload Session do Graph.
     - Todos os campos dinâmicos são sanitizados com html.escape.
     """
     if not user_email or "@" not in user_email:
         logger.warning(f"E-mail inválido ou não informado para {user_name} ({user_email})")
         return False
 
+    if not reports:
+        reports = [{"name": report_name, "pdf_path": pdf_path}]
+    report_names = [str(r.get("name") or "Relatório") for r in reports]
+    joined_names = ", ".join(report_names)
+
     safe_user_name = html.escape(str(user_name or ""))
-    safe_report_name = html.escape(str(report_name or "Relatório"))
     safe_payment_info = html.escape(str(payment_info_text or ""))
 
-    subject = custom_subject or f"Reembolso ({report_name})"
+    subject = custom_subject or f"Reembolso ({joined_names})"
+    intro = (
+        "Segue relatório de reembolso de despesas para sua conferência."
+        if len(reports) == 1 else
+        f"Seguem {len(reports)} relatórios de reembolso de despesas para sua conferência."
+    )
 
     if custom_body:
         text_content = custom_body
@@ -691,7 +768,7 @@ def send_report_email(
     else:
         text_content = (
             f"Olá {user_name},\n\n"
-            f"Segue relatório de reembolso de despesas para sua conferência.\n"
+            f"{intro}\n"
             f"{payment_info_text}\n\n"
             f"Nos avise qualquer divergência.\n\n"
             f"Atenciosamente,\n"
@@ -699,12 +776,43 @@ def send_report_email(
         )
         formatted_body_html = (
             f"Olá {safe_user_name},<br><br>"
-            f"Segue relatório de reembolso de despesas para sua conferência.<br>"
+            f"{html.escape(intro)}<br>"
             f"{safe_payment_info}<br><br>"
             f"Nos avise qualquer divergência.<br><br>"
             f"Atenciosamente,<br>"
             f"Moura Leite Loteamentos"
         )
+
+    # Leitura e empacotamento dos PDFs
+    attachments = []
+    used_names: set = set()
+    for rep in reports:
+        actual_pdf = _resolve_pdf_path(rep.get("pdf_path"))
+        if not actual_pdf:
+            if rep.get("pdf_path"):
+                logger.warning(f"PDF do relatório '{rep.get('name')}' não encontrado: {rep.get('pdf_path')}")
+            continue
+        try:
+            with open(actual_pdf, "rb") as f:
+                pdf_bytes = f.read()
+            pdf_size = len(pdf_bytes)
+            attachments.append({
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": _pdf_attachment_name(str(rep.get("name") or "Relatorio"), used_names),
+                "contentType": "application/pdf",
+                "contentBytes": base64.b64encode(pdf_bytes).decode("utf-8") if pdf_size <= 3 * 1024 * 1024 else "",
+                "raw_bytes": pdf_bytes,
+                "size": pdf_size
+            })
+        except Exception as e:
+            logger.error(f"Erro ao processar anexo PDF '{actual_pdf}': {e}")
+
+    badge_names = [a["name"] for a in attachments] or [f"{n}.pdf" for n in report_names]
+    if len(badge_names) == 1:
+        badge_html = f"📎 Arquivo PDF anexado: <strong>{html.escape(badge_names[0])}</strong>"
+    else:
+        items = "".join(f"<li><strong>{html.escape(n)}</strong></li>" for n in badge_names)
+        badge_html = f"📎 Arquivos PDF anexados ({len(badge_names)}):<ul style=\"margin:6px 0 0 18px;padding:0;\">{items}</ul>"
 
     html_content = f"""<!DOCTYPE html>
 <html>
@@ -716,7 +824,7 @@ def send_report_email(
     .header {{ background: #15803D; color: #ffffff; padding: 22px; text-align: center; }}
     .header h2 {{ margin: 0; font-size: 20px; font-weight: 700; }}
     .content {{ padding: 24px; font-size: 14px; line-height: 1.6; color: #334155; }}
-    .attachment-badge {{ display: inline-flex; align-items: center; background: #f1f5f9; padding: 8px 12px; border-radius: 6px; font-size: 13px; color: #475569; margin: 10px 0; font-weight: 500; }}
+    .attachment-badge {{ display: inline-block; background: #f1f5f9; padding: 8px 12px; border-radius: 6px; font-size: 13px; color: #475569; margin: 10px 0; font-weight: 500; }}
     .footer {{ background: #f8fafc; padding: 16px 24px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0; }}
   </style>
 </head>
@@ -731,7 +839,7 @@ def send_report_email(
       </div>
 
       <div class="attachment-badge">
-        📎 Arquivo PDF anexado: <strong>{safe_report_name}.pdf</strong>
+        {badge_html}
       </div>
     </div>
     <div class="footer">
@@ -740,35 +848,6 @@ def send_report_email(
   </div>
 </body>
 </html>"""
-
-    # Leitura e empacotamento do PDF
-    attachments = []
-    actual_pdf = None
-    if pdf_path:
-        for p in (pdf_path, os.path.join("/tmp", pdf_path.lstrip("/")), os.path.join("/tmp/exports", os.path.basename(pdf_path))):
-            if p and os.path.isfile(p):
-                actual_pdf = p
-                break
-
-    if actual_pdf:
-        try:
-            with open(actual_pdf, "rb") as f:
-                pdf_bytes = f.read()
-            pdf_size = len(pdf_bytes)
-            safe_name = "".join(c for c in report_name if c.isalnum() or c in (" ", "-", "_", ".")).strip()
-            if not safe_name.lower().endswith(".pdf"):
-                safe_name += ".pdf"
-
-            attachments.append({
-                "@odata.type": "#microsoft.graph.fileAttachment",
-                "name": safe_name,
-                "contentType": "application/pdf",
-                "contentBytes": base64.b64encode(pdf_bytes).decode("utf-8") if pdf_size <= 3 * 1024 * 1024 else "",
-                "raw_bytes": pdf_bytes,
-                "size": pdf_size
-            })
-        except Exception as e:
-            logger.error(f"Erro ao processar anexo PDF '{actual_pdf}': {e}")
 
     return send_email(
         subject=subject,
