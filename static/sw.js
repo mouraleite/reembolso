@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ml-reembolsos-v39';
+const CACHE_NAME = 'ml-reembolsos-v40';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -32,7 +32,7 @@ self.addEventListener('push', (event) => {
   const options = {
     body: data.body || '',
     icon: data.icon || '/static/icons/icon-192.png',
-    badge: data.badge || '/static/icons/logo-icon.png',
+    badge: data.badge || '/static/icons/badge-96.png',
     data: data.data || { url: '/' },
     vibrate: [100, 50, 100],
     tag: data.tag || 'ml-notification',

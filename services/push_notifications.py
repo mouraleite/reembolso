@@ -76,7 +76,7 @@ def send_user_push(
         "title": title,
         "body": message,
         "icon": "/static/icons/icon-192.png",
-        "badge": "/static/icons/logo-icon.png",
+        "badge": "/static/icons/badge-96.png",
         "data": {
             "url": url
         }
