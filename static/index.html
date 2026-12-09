@@ -2,7 +2,18 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" id="viewport-meta" content="width=device-width, initial-scale=1.0" />
+  <script>
+    // iPhone/iPad: ocupar a tela toda (atrás da barra de status e da barra inicial).
+    // Só no iOS, para não mudar nada no Android.
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (isIOS) {
+        document.getElementById('viewport-meta').setAttribute('content', 'width=device-width, initial-scale=1.0, viewport-fit=cover');
+      }
+    })();
+  </script>
   <title>Moura Leite — Sistema de Reembolsos</title>
   <meta name="description" content="Sistema de gestão de reembolsos corporativos da Moura Leite" />
   <meta name="theme-color" content="#227F3F" />
@@ -17,7 +28,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=100" />
+  <link rel="stylesheet" href="/static/css/style.css?v=101" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 </head>
 <body>

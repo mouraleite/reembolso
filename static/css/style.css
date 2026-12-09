@@ -2900,3 +2900,81 @@ tbody tr.empty-state-row td,
 
 
 
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   iOS (iPhone/iPad) — TELA CHEIA E SEM BARRA DE ROLAGEM
+   O bloco só vale no Safari/WebKit do iOS (-webkit-touch-callout só existe lá),
+   então o Android e o desktop continuam exatamente como antes.
+   - 100vh no iOS é maior que a área visível -> usa 100dvh (altura real).
+   - viewport-fit=cover (index.html) faz o app ocupar a tela toda, inclusive
+     atrás da barra de status e da barra inicial; os env(safe-area-inset-*)
+     abaixo afastam o conteúdo dessas áreas.
+═══════════════════════════════════════════════════════════════════════════ */
+@supports (-webkit-touch-callout: none) {
+  html, body {
+    height: 100%;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* Faixa verde atrás da barra de status (hora/bateria ficam brancas) */
+  body::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top, 0px);
+    background: #227F3F;
+    z-index: 10000;
+    pointer-events: none;
+  }
+
+  .app-shell {
+    height: 100vh; /* iOS < 15.4 */
+    height: -webkit-fill-available;
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .login-screen {
+    min-height: 100vh;
+    min-height: -webkit-fill-available;
+    min-height: 100dvh;
+    padding-top: calc(20px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .modal-overlay {
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .modal {
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (max-width: 640px) {
+    .sidebar {
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+  }
+
+  @media (max-width: 768px) {
+    .mobile-bottom-nav {
+      height: calc(60px + env(safe-area-inset-bottom, 0px)) !important;
+    }
+    .main-content {
+      padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)) !important;
+    }
+    .modal-overlay {
+      padding-top: calc(10px + env(safe-area-inset-top, 0px)) !important;
+      padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+    }
+    .modal {
+      max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    }
+  }
+}
