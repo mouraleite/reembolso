@@ -213,6 +213,16 @@ def _fallback_reverse_nominatim(lat: float, lon: float) -> Optional[Dict[str, An
         return None
 
 
+def _plazas_on_route(coordinates, tolerance: float = 1.0) -> List[str]:
+    """Nomes das praças de pedágio no traçado ([lon, lat], ...) pela base do OpenStreetMap."""
+    try:
+        from services.toll_plazas import find_toll_plazas, format_plaza_label
+        return [format_plaza_label(p) for p in find_toll_plazas(coordinates, tolerance=tolerance)]
+    except Exception as e:
+        logger.warning(f"[azure_maps] Falha ao identificar praças de pedágio na rota: {e}")
+        return []
+
+
 def _fallback_route_osrm(
     lat_a: float, lon_a: float, lat_b: float, lon_b: float,
     origin_name: str, dest_name: str
@@ -234,14 +244,15 @@ def _fallback_route_osrm(
         dur_sec = routes[0].get("duration", 0.0)
         dur_min = dur_sec / 60.0
         geometry = routes[0].get("geometry", {})
+        toll_points = _plazas_on_route(geometry.get("coordinates") or [])
 
         return {
             "distance_km": round(dist_km, 2),
             "duration_min": round(dur_min, 1),
-            "has_tolls": False,
+            "has_tolls": bool(toll_points),
             "toll_amount": None,
-            "toll_sections_count": 0,
-            "toll_points": [],
+            "toll_sections_count": len(toll_points),
+            "toll_points": toll_points,
             "origin": origin_name,
             "dest": dest_name,
             "origin_coords": [lat_a, lon_a],
@@ -548,7 +559,18 @@ def calculate_route(
             all_points.extend(leg.get("points", []))
             all_instructions.extend(leg.get("instructions", []))
 
-        if toll_sections:
+        # 1) Praças reais (base OpenStreetMap) sobre o traçado da rota. Os "trechos pedagiados"
+        #    do Azure não são praças: uma rodovia concedida com várias praças vira um trecho só.
+        route_coords = [[float(pt["longitude"]), float(pt["latitude"])] for pt in all_points]
+        toll_points = _plazas_on_route(route_coords)
+        if not toll_points and toll_sections:
+            toll_points = _plazas_on_route(route_coords, tolerance=3.0)
+        if toll_points:
+            has_tolls = True
+            toll_sections_count = len(toll_points)
+
+        # 2) Sem praça na base: mantém a identificação antiga pelos trechos do Azure
+        if toll_sections and not toll_points:
             from concurrent.futures import ThreadPoolExecutor
             tasks = []
             with ThreadPoolExecutor(max_workers=min(5, len(toll_sections[:10]))) as executor:
