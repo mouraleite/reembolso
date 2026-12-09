@@ -4400,8 +4400,18 @@ const ExpensesPage = {
 
     const distinctUsers = new Set(selectedExps.map(e => e.user_id));
     const userCount = distinctUsers.size;
-    const confirmMsg = userCount > 1
-      ? `Você selecionou ${checked.length} despesa(s) de ${userCount} colaboradores diferentes. Serão gerados ${userCount} títulos no Sienge (um para cada colaborador). Deseja continuar?`
+    // Parceria Avaré (CC 13901/14001) gera título separado dos demais CCs da empresa
+    const isAvare = e => {
+      const s = `${e.cost_center_code || ''} ${e.cost_center_name || ''}`;
+      return s.includes('13901') || s.includes('14001');
+    };
+    const titleGroups = new Set(selectedExps.map(e => `${e.user_id}|${e.company_id}|${isAvare(e) ? 'A' : ''}`));
+    const titleCount = titleGroups.size;
+    const avareNote = selectedExps.some(isAvare) && selectedExps.some(e => !isAvare(e))
+      ? ' As despesas da Parceria Avaré (CC 13901/14001) ficam em título separado.'
+      : '';
+    const confirmMsg = titleCount > 1
+      ? `Você selecionou ${checked.length} despesa(s)${userCount > 1 ? ` de ${userCount} colaboradores diferentes` : ''}. Serão gerados ${titleCount} títulos no Sienge (um por colaborador e empresa).${avareNote} Deseja continuar?`
       : `Deseja gerar o título de reembolso no Sienge para as ${checked.length} despesa(s) selecionada(s)?`;
 
     Modal.confirm('Gerar Título no Sienge', confirmMsg, async () => {

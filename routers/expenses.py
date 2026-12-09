@@ -1943,17 +1943,25 @@ def bulk_send_sienge(
     custom_due_date = body.get("due_date")
 
     try:
+        # Parceria Avaré (CC 13901/14001) gera título próprio, separado dos demais
+        # CCs da mesma empresa (mesma regra dos relatórios em PDF).
+        def _is_parceria_avare(exp) -> bool:
+            cc = exp.cost_center
+            code = str(getattr(cc, 'code', '') or '').strip() if cc else ''
+            name = str(getattr(cc, 'name', '') or '').upper() if cc else ''
+            return any(t in code or t in name for t in ('13901', '14001'))
+
         groups = {}
         for exp in expenses:
             cc_code = str(exp.cost_center.code if exp.cost_center else exp.cost_center_id).strip()
             comp_id = get_company_id_for_cost_center(cc_code, db=db)
-            key = (exp.user_id, comp_id)
+            key = (exp.user_id, comp_id, _is_parceria_avare(exp))
             groups.setdefault(key, []).append(exp)
 
         created_titles = []
         errors = []
 
-        for (u_id, comp_id), u_expenses in groups.items():
+        for (u_id, comp_id, _avare), u_expenses in groups.items():
             user = u_expenses[0].user
             try:
                 res = process_sienge_bill_for_user_expenses(user, u_expenses, current_user, db, custom_due_date=custom_due_date)
