@@ -992,6 +992,17 @@ tbody td {
   font-size: 11px;
   color: var(--text-3, #64748B);
 }
+.autocomplete-item-cat {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: middle;
+  color: var(--text-3, #64748B);
+  background: var(--surface-2, #F1F5F9);
+}
 
 .autocomplete-section-header {
   padding: 6px 12px 4px 12px;

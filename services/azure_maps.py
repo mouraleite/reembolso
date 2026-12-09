@@ -135,7 +135,9 @@ def _fallback_search_nominatim(query: str, limit: int = 5) -> List[Dict[str, Any
         results = []
         for item in data:
             addr = item.get("address", {})
-            main_name = (
+            poi_name = (item.get("name") or "").strip()
+            is_poi = bool(poi_name) and item.get("class") not in ("highway", "place", "boundary", "landuse")
+            main_name = poi_name if is_poi else (
                 addr.get("road")
                 or addr.get("pedestrian")
                 or addr.get("highway")
@@ -154,6 +156,9 @@ def _fallback_search_nominatim(query: str, limit: int = 5) -> List[Dict[str, Any
             if state:
                 parts.append(state.upper() if len(state) <= 3 else state)
 
+            if is_poi and addr.get("road"):
+                road_line = addr.get("road") + (f", {addr.get('house_number')}" if addr.get("house_number") else "")
+                parts.insert(0, road_line)
             sub_text = " • ".join(parts) if parts else item.get("display_name", "")
 
             # Limpa cauda do display_name para endereço limpo
@@ -166,6 +171,8 @@ def _fallback_search_nominatim(query: str, limit: int = 5) -> List[Dict[str, Any
                 "formatted_address": clean_addr,
                 "lat": float(item.get("lat")),
                 "lon": float(item.get("lon")),
+                "kind": "place" if is_poi else "address",
+                "place_name": poi_name if is_poi else None,
                 "provider": "nominatim_fallback"
             })
         return results
@@ -354,6 +361,138 @@ def search_address(query: str, limit: int = 5) -> List[Dict[str, Any]]:
     except Exception as e:
         logger.warning(f"[azure_maps] Exceção na busca Azure Maps: {e}. Acionando fallback.")
         return _fallback_search_nominatim(clean_query, limit=limit)
+
+
+# ─── BUSCA DE LOCAIS (ESTABELECIMENTOS + ENDEREÇOS) PARA O AUTOCOMPLETE ──────
+
+def _azure_poi_category(item: Dict[str, Any]) -> str:
+    poi = item.get("poi") or {}
+    # "categories" vem no idioma pedido (pt-BR); "classifications" só em inglês
+    cats_txt = poi.get("categories") or []
+    if cats_txt:
+        return str(cats_txt[0]).capitalize()
+    for c in poi.get("classifications") or []:
+        for n in c.get("names") or []:
+            if n.get("name"):
+                return n["name"].capitalize()
+    return ""
+
+
+def _format_azure_result(item: Dict[str, Any], fallback_query: str) -> Optional[Dict[str, Any]]:
+    addr = item.get("address", {}) or {}
+    pos = item.get("position", {}) or {}
+    if pos.get("lat") is None or pos.get("lon") is None:
+        return None
+
+    street = addr.get("streetName")
+    num = addr.get("streetNumber")
+    if street and num:
+        street_line = f"{street}, {num}"
+    elif street:
+        street_line = street
+    else:
+        street_line = ""
+
+    bairro = addr.get("municipalitySubdivision")
+    cidade = addr.get("municipality")
+    uf = addr.get("countrySubdivision")
+    freeform = addr.get("freeformAddress") or ""
+
+    poi = item.get("poi") or {}
+    poi_name = (poi.get("name") or "").strip()
+    is_poi = item.get("type") == "POI" and bool(poi_name)
+
+    if is_poi:
+        # Estabelecimento: nome em destaque, endereço completo embaixo
+        loc_parts = [p for p in [street_line, bairro, cidade, (uf.upper() if uf and len(uf) <= 3 else uf)] if p]
+        sub_text = " • ".join(loc_parts) if loc_parts else freeform
+        formatted_addr = freeform or ", ".join(loc_parts) or poi_name
+        return {
+            "main_name": poi_name,
+            "sub_text": sub_text,
+            "formatted_address": formatted_addr,
+            "place_name": poi_name,
+            "category": _azure_poi_category(item),
+            "kind": "place",
+            "lat": float(pos.get("lat")),
+            "lon": float(pos.get("lon")),
+            "provider": "azure_maps",
+        }
+
+    main_name = street_line or (freeform or fallback_query).split(",")[0]
+    parts = [p for p in [bairro, cidade, (uf.upper() if uf and len(uf) <= 3 else uf)] if p]
+    sub_text = " • ".join(parts) if parts else freeform
+    return {
+        "main_name": main_name,
+        "sub_text": sub_text,
+        "formatted_address": freeform or f"{main_name}, {sub_text}",
+        "kind": "address",
+        "lat": float(pos.get("lat")),
+        "lon": float(pos.get("lon")),
+        "provider": "azure_maps",
+    }
+
+
+def search_places(
+    query: str,
+    limit: int = 7,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Autocomplete da tela de quilometragem: devolve estabelecimentos/empresas (POI)
+    e endereços juntos, usando a busca "fuzzy" do Azure Maps. Quando há uma
+    coordenada de referência (lat/lon), os resultados próximos vêm primeiro.
+    Sem Azure Maps, recorre ao Nominatim (que também traz estabelecimentos do OSM).
+    """
+    clean_query = (query or "").strip()
+    if not clean_query:
+        return []
+
+    headers = get_azure_maps_headers() if is_azure_maps_configured() else None
+    if not headers:
+        return _fallback_search_nominatim(clean_query, limit=limit)
+
+    params = {
+        "api-version": "1.0",
+        "countrySet": "BR",
+        "language": "pt-BR",
+        "limit": max(limit, 10),
+        "typeahead": "true",
+        "query": clean_query,
+    }
+    if lat is not None and lon is not None:
+        params["lat"] = lat
+        params["lon"] = lon
+
+    try:
+        resp = _get_http_session().get(
+            "https://atlas.microsoft.com/search/fuzzy/json",
+            params=params, headers=headers, timeout=8,
+        )
+        if resp.status_code != 200:
+            logger.warning(f"[azure_maps] Status {resp.status_code} na busca fuzzy. Usando busca de endereço.")
+            return search_address(clean_query, limit=limit)
+
+        places, addresses, seen = [], [], set()
+        for item in resp.json().get("results", []):
+            fmt = _format_azure_result(item, clean_query)
+            if not fmt:
+                continue
+            key = (fmt["main_name"].lower(), fmt["formatted_address"].lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            (places if fmt["kind"] == "place" else addresses).append(fmt)
+
+        # Estabelecimentos primeiro (é o que a pessoa digitou pelo nome), depois endereços
+        results = (places + addresses)[:limit]
+        if not results:
+            return search_address(clean_query, limit=limit)
+        return results
+    except Exception as e:
+        logger.warning(f"[azure_maps] Exceção na busca fuzzy: {e}. Usando busca de endereço.")
+        return search_address(clean_query, limit=limit)
 
 
 def reverse_geocode(lat: float, lon: float) -> Optional[Dict[str, Any]]:

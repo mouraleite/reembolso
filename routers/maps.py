@@ -61,13 +61,16 @@ def get_map_tile(z: int, x: int, y: int):
 def search_addresses(
     q: str = Query(..., min_length=2, description="Texto para busca ou autocomplete de endereço"),
     limit: int = Query(5, ge=1, le=10),
+    lat: Optional[float] = Query(None, ge=-90, le=90, description="Referência para priorizar locais próximos"),
+    lon: Optional[float] = Query(None, ge=-180, le=180),
     current_user: models.User = Depends(auth.get_current_user)
 ):
     """
-    Busca de endereços e autocomplete via Azure Maps com fallback para OpenStreetMap (Nominatim).
+    Autocomplete de locais: estabelecimentos/empresas e endereços (Azure Maps fuzzy),
+    com fallback para OpenStreetMap (Nominatim).
     """
     try:
-        results = azure_maps.search_address(query=q, limit=limit)
+        results = azure_maps.search_places(query=q, limit=limit, lat=lat, lon=lon)
         provider = results[0].get("provider") if results else ("azure_maps" if azure_maps.is_azure_maps_configured() else "nominatim_fallback")
         return {
             "results": results,

@@ -301,8 +301,12 @@ const Api = {
   addRecentAddress(data) { return Api.post('/api/users/saved-addresses/recent', data); },
 
   // ── Azure Maps (Geocoding, Autocomplete & Rotas) ─────────────────────────
-  mapsSearch(q, limit = 5) {
-    return Api.get(`/api/maps/search?q=${encodeURIComponent(q)}&limit=${limit}`);
+  mapsSearch(q, limit = 5, near = null) {
+    let url = `/api/maps/search?q=${encodeURIComponent(q)}&limit=${limit}`;
+    if (near && isFinite(near.lat) && isFinite(near.lon)) {
+      url += `&lat=${near.lat.toFixed(5)}&lon=${near.lon.toFixed(5)}`;
+    }
+    return Api.get(url);
   },
   mapsReverse(lat, lon) {
     return Api.get(`/api/maps/reverse?lat=${lat}&lon=${lon}`);

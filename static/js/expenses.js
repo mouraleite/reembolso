@@ -2075,6 +2075,7 @@ const ExpensesPage = {
             const data = await Api.mapsReverse(lat, lon);
             if (data && data.formatted_address) {
               document.getElementById('km-origin').value = data.formatted_address;
+              ExpensesPage._rememberKmPick('km-origin', data.formatted_address, lat, lon);
               toast('Posição localizada com sucesso!', 'success');
             } else {
               toast('Não foi possível obter o endereço para sua posição.', 'warning');
@@ -3423,6 +3424,32 @@ const ExpensesPage = {
     }
   },
 
+  // Coordenadas do local escolhido na lista (estabelecimento/endereço/GPS).
+  // Enquanto o texto do campo não mudar, a rota usa esse ponto exato.
+  _rememberKmPick(inputId, text, lat, lon) {
+    if (!isFinite(lat) || !isFinite(lon)) return;
+    this._kmPicks = this._kmPicks || {};
+    this._kmPicks[inputId] = { text: (text || '').trim(), lat: Number(lat), lon: Number(lon) };
+    this._kmLastRef = { lat: Number(lat), lon: Number(lon) };
+  },
+
+  _kmPickCoords(inputId) {
+    const pick = this._kmPicks && this._kmPicks[inputId];
+    const cur = document.getElementById(inputId)?.value.trim();
+    if (pick && cur && pick.text === cur) return [pick.lat, pick.lon];
+    return null;
+  },
+
+  // Ponto de referência para priorizar locais próximos na busca
+  _kmNearRef(inputId) {
+    const other = inputId === 'km-origin' ? 'km-dest' : 'km-origin';
+    const otherCoords = this._kmPickCoords(other);
+    if (otherCoords) return { lat: otherCoords[0], lon: otherCoords[1] };
+    const own = this._kmPicks && this._kmPicks[inputId];
+    if (own) return { lat: own.lat, lon: own.lon };
+    return this._kmLastRef || null;
+  },
+
   _setupKmAddressAutocomplete(inputId, dropdownId) {
     const input = document.getElementById(inputId);
     const dropdown = document.getElementById(dropdownId);
@@ -3431,10 +3458,15 @@ const ExpensesPage = {
     let timeoutId = null;
 
     const bindDropdownEvents = () => {
-      const selectAddr = (e, addr, favId = null) => {
+      const selectAddr = (e, addr, favId = null, coords = null) => {
         e.preventDefault();
         e.stopPropagation();
         input.value = addr;
+        if (coords) {
+          ExpensesPage._rememberKmPick(inputId, addr, coords.lat, coords.lon);
+        } else if (ExpensesPage._kmPicks) {
+          delete ExpensesPage._kmPicks[inputId];
+        }
         dropdown.classList.add('hidden');
         dropdown.innerHTML = '';
 
@@ -3486,9 +3518,11 @@ const ExpensesPage = {
       dropdown.querySelectorAll('.autocomplete-item[data-address]').forEach(el => {
         const addr = el.dataset.address;
         const favId = el.dataset.favId ? parseInt(el.dataset.favId) : null;
+        const lat = parseFloat(el.dataset.lat), lon = parseFloat(el.dataset.lon);
+        const coords = (isFinite(lat) && isFinite(lon)) ? { lat, lon } : null;
         const onSelect = (e) => {
           if (e.target.closest('.fav-remove-btn')) return;
-          selectAddr(e, addr, favId);
+          selectAddr(e, addr, favId, coords);
         };
         el.addEventListener('mousedown', onSelect);
         el.addEventListener('pointerdown', onSelect);
@@ -3643,7 +3677,7 @@ const ExpensesPage = {
             }
           }
 
-          const searchData = await Api.mapsSearch(query, 7);
+          const searchData = await Api.mapsSearch(query, 7, ExpensesPage._kmNearRef(inputId));
           const items = searchData?.results || [];
 
           if ((!items || items.length === 0) && !savedMatchesHtml) {
@@ -3661,10 +3695,15 @@ const ExpensesPage = {
               const mainName = item.main_name || (item.formatted_address || '').split(',')[0];
               const subText = item.sub_text || item.formatted_address || '';
               const cleanAddress = item.formatted_address || mainName;
+              const isPlace = item.kind === 'place';
+              const coordAttrs = (isFinite(item.lat) && isFinite(item.lon))
+                ? ` data-lat="${item.lat}" data-lon="${item.lon}"` : '';
+              const catBadge = isPlace && item.category
+                ? ` <span class="autocomplete-item-cat">${escHtml(item.category)}</span>` : '';
 
               return `
-                <div class="autocomplete-item" data-address="${escHtml(cleanAddress)}">
-                  <span class="autocomplete-item-title">📍 ${escHtml(mainName)}</span>
+                <div class="autocomplete-item${isPlace ? ' autocomplete-item-place' : ''}" data-address="${escHtml(cleanAddress)}"${coordAttrs}>
+                  <span class="autocomplete-item-title">${isPlace ? '🏢' : '📍'} ${escHtml(mainName)}${catBadge}</span>
                   <span class="autocomplete-item-sub">${escHtml(subText)}</span>
                 </div>`;
             }).join('');
@@ -3742,7 +3781,12 @@ const ExpensesPage = {
 
     try {
       // Cálculo de rota via Azure Maps (com fallback automático se não configurado)
-      const routeRes = await Api.mapsRoute({ origin, dest });
+      const routePayload = { origin, dest };
+      const oCoords = this._kmPickCoords('km-origin');
+      const dCoords = this._kmPickCoords('km-dest');
+      if (oCoords) routePayload.origin_coords = oCoords;
+      if (dCoords) routePayload.dest_coords = dCoords;
+      const routeRes = await Api.mapsRoute(routePayload);
       if (!routeRes || !routeRes.distance_km) {
         errEl.textContent = 'Não foi possível calcular a rota para os endereços informados.';
         return;
