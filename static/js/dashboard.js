@@ -186,7 +186,7 @@ const DashboardPage = {
       const notifs = await Api.getNotifications();
       const badge = document.getElementById('dash-notif-badge');
       if (!badge) return;
-      const count = Array.isArray(notifs) ? notifs.length : 0;
+      const count = Array.isArray(notifs) ? notifs.filter(n => !n.read).length : 0;
       if (count > 0) {
         badge.textContent = count > 99 ? '99+' : count;
         badge.classList.remove('hidden');
@@ -327,6 +327,11 @@ const DashboardPage = {
       console.warn('Erro ao carregar notificações:', e);
     }
 
+    // Marca como lidas no servidor (vale para site e app); o contador não volta ao reabrir
+    if (Array.isArray(notifs) && notifs.some(n => !n.read)) {
+      try { await Api.markNotificationsRead(); } catch (e) { console.warn('Erro ao marcar notificações como lidas:', e); }
+    }
+
     const container = document.getElementById('modal-notifs-content');
     if (!container) return;
 
@@ -363,11 +368,11 @@ const DashboardPage = {
         const isReport = String(n.id || '').startsWith('export_');
         return `
           <div onclick="Modal.close(); navigate('${isReport ? 'exports' : 'expenses'}'); ${expId ? `setTimeout(() => { if (typeof ExpensesPage !== 'undefined' && ExpensesPage.viewExpense) ExpensesPage.viewExpense(${expId}); }, 250);` : ''}"
-               style="display:flex;align-items:flex-start;gap:14px;padding:14px 16px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s;"
+               style="display:flex;align-items:flex-start;gap:14px;padding:14px 16px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s;${n.read ? 'opacity:.7;' : ''}"
                onmouseover="this.style.background='var(--surface-2)'" onmouseout="this.style.background=''">
             <div style="font-size:26px;line-height:1;flex-shrink:0;">${icon}</div>
             <div style="flex:1;min-width:0;">
-              <div style="font-weight:700;font-size:14px;color:${color};margin-bottom:4px;">${escHtml(n.title)}</div>
+              <div style="font-weight:700;font-size:14px;color:${color};margin-bottom:4px;">${escHtml(n.title)}${!n.read ? ' <span style="display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:#dc2626;color:#fff;font-size:10px;font-weight:700;vertical-align:middle;">Nova</span>' : ''}</div>
               <div style="font-size:13px;color:var(--text-2);line-height:1.4;margin-bottom:4px;word-break:break-word;">${escHtml(n.message)}</div>
               <div style="font-size:11px;color:var(--text-4);">${escHtml(dateStr)}</div>
             </div>

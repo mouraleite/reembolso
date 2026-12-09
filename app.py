@@ -114,6 +114,10 @@ def run_auto_migrations(force: bool = False):
                             );
                             ALTER TABLE user_saved_addresses ADD COLUMN IF NOT EXISTS toll_items TEXT;
                             ALTER TABLE user_saved_addresses ADD COLUMN IF NOT EXISTS toll_total DOUBLE PRECISION;
+                            CREATE TABLE IF NOT EXISTS notification_reads (
+                                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                                seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                            );
                         """))
                     _MIGRATIONS_APPLIED = True
                     return

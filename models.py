@@ -359,6 +359,9 @@ class PushSubscription(Base):
     user = relationship("User", backref="push_subscriptions")
 
 
+class NotificationRead(Base):
+    """Guarda até quando o colaborador já visualizou as notificações do sino (vale para site e app)."""
+    __tablename__ = "notification_reads"
 
-
-
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)

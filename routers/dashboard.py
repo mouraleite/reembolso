@@ -1,4 +1,5 @@
 from typing import Optional
+from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, and_, extract
@@ -177,7 +178,16 @@ def get_notifications(
       2. Relatório de reembolso gerado
       3. Despesa paga
     Etapas intermediárias (enviada, aprovada, aguardando finalização) não geram aviso.
+    Cada item traz "read": True quando o colaborador já abriu o sino depois do aviso.
     """
+    seen_at = None
+    try:
+        rec = db.query(models.NotificationRead).filter(models.NotificationRead.user_id == current_user.id).first()
+        seen_at = rec.seen_at if rec else None
+    except Exception:
+        db.rollback()
+        seen_at = None
+
     notable_statuses = [
         models.ExpenseStatus.rejeitado,
         models.ExpenseStatus.pago,
@@ -221,6 +231,7 @@ def get_notifications(
             "status": status_val,
             "date": formatted_dt,
             "timestamp": (dt.isoformat() + "Z") if dt else None,
+            "read": bool(seen_at and dt and dt <= seen_at),
         })
 
     # Notificações de relatórios de exportação gerados para o usuário
@@ -247,11 +258,28 @@ def get_notifications(
             "status": "finalizado",
             "date": formatted_dt,
             "timestamp": (dt.isoformat() + "Z") if dt else None,
+            "read": bool(seen_at and dt and dt <= seen_at),
         })
 
     # Mais recentes primeiro, misturando despesas e relatórios
     notifications.sort(key=lambda n: n.get("timestamp") or "", reverse=True)
     return notifications
+
+
+@router.post("/notifications/read")
+def mark_notifications_read(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Marca todas as notificações atuais do colaborador como lidas."""
+    now = datetime.utcnow()
+    rec = db.query(models.NotificationRead).filter(models.NotificationRead.user_id == current_user.id).first()
+    if rec:
+        rec.seen_at = now
+    else:
+        db.add(models.NotificationRead(user_id=current_user.id, seen_at=now))
+    db.commit()
+    return {"success": True, "seen_at": now.isoformat() + "Z"}
 
 
 def _expense_dict(e: models.Expense):

@@ -115,6 +115,7 @@ const Api = {
     return Api.get(`/api/dashboard/summary?scope=${scope}${q}`);
   },
   getNotifications() { return Api.get('/api/dashboard/notifications'); },
+  markNotificationsRead() { return Api.post('/api/dashboard/notifications/read', {}); },
 
   // ── Expenses ──────────────────────────────────────────────────────────────
   getExpenses(params = {}) {
