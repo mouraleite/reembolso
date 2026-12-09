@@ -170,13 +170,17 @@ def get_notifications(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Return recent expense status events as notifications for the current user."""
+    """Notificações do colaborador.
+
+    O colaborador só é avisado em três situações:
+      1. Despesa reprovada
+      2. Relatório de reembolso gerado
+      3. Despesa paga
+    Etapas intermediárias (enviada, aprovada, aguardando finalização) não geram aviso.
+    """
     notable_statuses = [
-        models.ExpenseStatus.aprovado,
         models.ExpenseStatus.rejeitado,
-        models.ExpenseStatus.aguardando_finalizacao,
         models.ExpenseStatus.pago,
-        models.ExpenseStatus.aguardando_aprovacao,
     ]
     expenses = (
         db.query(models.Expense)
@@ -192,34 +196,22 @@ def get_notifications(
     notifications = []
     for e in expenses:
         status_val = e.status.value if hasattr(e.status, 'value') else str(e.status)
-        cat_name = e.category.name if e.category else "Geral"
 
-        dt = getattr(e, 'approved_at', None) or getattr(e, 'updated_at', None) or getattr(e, 'created_at', None)
-        if dt:
-            formatted_dt = dt.strftime("%d/%m/%Y")
+        if status_val == "rejeitado":
+            dt = getattr(e, 'rejected_at', None)
         else:
-            formatted_dt = str(e.expense_date)
+            dt = getattr(e, 'paid_at', None)
+        dt = dt or getattr(e, 'updated_at', None) or getattr(e, 'created_at', None)
+        formatted_dt = dt.strftime("%d/%m/%Y") if dt else str(e.expense_date)
 
-        approver_name = e.approver.name if e.approver else None
-        rejecter_name = e.rejecter.name if getattr(e, 'rejecter', None) else None
-        reviewer_name = approver_name or rejecter_name or "Administrador"
-        rejection_reason = e.rejection_reason or "Despesa fora da política"
-
-        if status_val == "aprovado":
-            title = "✅ Despesa Aprovada"
-            message = f"Despesa #{e.id} ({e.description}) aprovada em {formatted_dt} por {reviewer_name}"
-        elif status_val == "rejeitado":
+        if status_val == "rejeitado":
+            rejecter_name = e.rejecter.name if getattr(e, 'rejecter', None) else "Administrador"
+            rejection_reason = e.rejection_reason or "Despesa fora da política"
             title = "❌ Despesa Reprovada"
-            message = f"Despesa #{e.id} ({e.description}) reprovada por {reviewer_name}. Motivo: {rejection_reason}"
-        elif status_val == "pago":
+            message = f"Despesa #{e.id} ({e.description}) reprovada por {rejecter_name}. Motivo: {rejection_reason}"
+        else:
             title = "💰 Despesa Paga"
             message = f"Despesa #{e.id} ({e.description}) paga no valor de R$ {e.amount:.2f}"
-        elif status_val == "aguardando_finalizacao":
-            title = "⏳ Aguardando Finalização"
-            message = f"Despesa #{e.id} ({cat_name}) aguardando finalização financeira"
-        else:
-            title = "🔄 Aguardando Aprovação"
-            message = f"Despesa #{e.id} ({e.description}) enviada em {formatted_dt} e aguardando aprovação"
 
         notifications.append({
             "id": e.id,
@@ -257,6 +249,8 @@ def get_notifications(
             "timestamp": (dt.isoformat() + "Z") if dt else None,
         })
 
+    # Mais recentes primeiro, misturando despesas e relatórios
+    notifications.sort(key=lambda n: n.get("timestamp") or "", reverse=True)
     return notifications
 
 

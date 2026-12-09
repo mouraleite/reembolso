@@ -359,9 +359,10 @@ const DashboardPage = {
         const icon = statusIcons[n.status] || '📋';
         const color = statusColors[n.status] || '#64748b';
         const dateStr = n.date || '';
-        const expId = n.expense_id || n.id;
+        const expId = n.expense_id || null;
+        const isReport = String(n.id || '').startsWith('export_');
         return `
-          <div onclick="Modal.close(); navigate('expenses'); ${expId ? `setTimeout(() => { if (typeof ExpensesPage !== 'undefined' && ExpensesPage.viewExpense) ExpensesPage.viewExpense(${expId}); }, 250);` : ''}"
+          <div onclick="Modal.close(); navigate('${isReport ? 'exports' : 'expenses'}'); ${expId ? `setTimeout(() => { if (typeof ExpensesPage !== 'undefined' && ExpensesPage.viewExpense) ExpensesPage.viewExpense(${expId}); }, 250);` : ''}"
                style="display:flex;align-items:flex-start;gap:14px;padding:14px 16px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s;"
                onmouseover="this.style.background='var(--surface-2)'" onmouseout="this.style.background=''">
             <div style="font-size:26px;line-height:1;flex-shrink:0;">${icon}</div>
