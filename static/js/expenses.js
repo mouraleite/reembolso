@@ -3520,12 +3520,17 @@ const ExpensesPage = {
         const favId = el.dataset.favId ? parseInt(el.dataset.favId) : null;
         const lat = parseFloat(el.dataset.lat), lon = parseFloat(el.dataset.lon);
         const coords = (isFinite(lat) && isFinite(lon)) ? { lat, lon } : null;
-        const onSelect = (e) => {
+        // Seleciona só no toque/clique "parado" (evento click). Arrastar o dedo
+        // para rolar a lista no celular não dispara click, então não seleciona.
+        // O mousedown só evita que o campo perca o foco no computador.
+        el.addEventListener('mousedown', (e) => {
+          if (e.target.closest('.fav-remove-btn')) return;
+          e.preventDefault();
+        });
+        el.addEventListener('click', (e) => {
           if (e.target.closest('.fav-remove-btn')) return;
           selectAddr(e, addr, favId, coords);
-        };
-        el.addEventListener('mousedown', onSelect);
-        el.addEventListener('pointerdown', onSelect);
+        });
       });
 
       dropdown.querySelectorAll('.fav-remove-btn').forEach(btn => {
@@ -3543,8 +3548,8 @@ const ExpensesPage = {
             console.warn('Erro ao remover favorito:', err);
           }
         };
-        btn.addEventListener('mousedown', onRemove);
-        btn.addEventListener('pointerdown', onRemove);
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
+        btn.addEventListener('click', onRemove);
       });
     };
 
