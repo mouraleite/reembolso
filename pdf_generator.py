@@ -186,6 +186,56 @@ def get_category_full_name(category, expense=None) -> str:
         return f"{cat_name} - {formatted_code}"
 
 
+class _ReportRow:
+    """Linha de relatório que representa uma despesa (ou parte dela).
+    Usada para mostrar o pedágio separado da quilometragem."""
+
+    def __init__(self, expense, amount=None, cat_label=None, desc=None):
+        self._expense = expense
+        self.amount = expense.amount if amount is None else amount
+        self._cat_label = cat_label
+        self._desc = desc
+
+    def __getattr__(self, name):
+        return getattr(self._expense, name)
+
+    @property
+    def description(self):
+        return self._desc if self._desc is not None else self._expense.description
+
+
+def _row_category_label(row) -> str:
+    label = getattr(row, "_cat_label", None)
+    if label:
+        return label
+    return get_category_full_name(row.category, expense=row) if getattr(row, "category", None) else "Outros"
+
+
+def _expand_toll_rows(expenses: list) -> list:
+    """Divide despesas de quilometragem com pedágio em duas linhas
+    (Quilometragem e Pedágio), mantendo o mesmo total."""
+    from toll_utils import split_km_toll, parse_toll_points, TOLL_LABEL
+    rows = []
+    for e in expenses:
+        km_val, toll = split_km_toll(e)
+        if toll <= 0:
+            rows.append(_ReportRow(e))
+            continue
+        cat = getattr(e, "category", None)
+        full = get_category_full_name(cat, expense=e) if cat else "Quilometragem"
+        base_name = getattr(cat, "name", "") if cat else ""
+        suffix = full[len(base_name):] if base_name and full.startswith(base_name) else ""
+        import re as _re
+        points = [_re.sub(r"^\d+\.\s*|:\s*R\$\s*[\d.,]+$", "", p).strip() for p in parse_toll_points(e.description, e.notes)]
+        points = [p for p in points if p]
+        toll_desc = "Pedágio da viagem de quilometragem"
+        if points:
+            toll_desc += " (" + "; ".join(points) + ")"
+        rows.append(_ReportRow(e, amount=km_val, cat_label=full))
+        rows.append(_ReportRow(e, amount=toll, cat_label=f"{TOLL_LABEL}{suffix}", desc=toll_desc))
+    return rows
+
+
 def _get_logo_flowable():
     # 1. Tenta carregar o logo cadastrado no banco de dados (CompanyLogo)
     try:
@@ -338,8 +388,17 @@ def generate_expense_pdf(expense, output_path: str):
         field_row("Categoria", html.escape(get_category_full_name(expense.category, expense=expense))),
         field_row("Centro de Custo", html.escape(f"{expense.cost_center.code} | {expense.cost_center.name}") if expense.cost_center else "-"),
         field_row("Valor", amount_str),
-        field_row("Descrição", html.escape(expense.description or "-")),
     ]
+    try:
+        from toll_utils import split_km_toll
+        _km_val, _toll_val = split_km_toll(expense)
+    except Exception:
+        _km_val, _toll_val = expense.amount, 0
+    if _toll_val > 0:
+        _fmt = lambda v: f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        info_data.append(field_row("Quilometragem", _fmt(_km_val)))
+        info_data.append(field_row("Pedágio", _fmt(_toll_val)))
+    info_data.append(field_row("Descrição", html.escape(expense.description or "-")))
 
     if expense.notes:
         info_data.append(field_row("Observações", html.escape(expense.notes)))
@@ -506,6 +565,7 @@ def generate_export_pdf(expenses: list, export_name: str, output_path: str, filt
         from collections import OrderedDict
         from datetime import date as d_date
         grouped_expenses = OrderedDict()
+        expenses = _expand_toll_rows(expenses)
 
         if view_mode == "cost_center":
             # Agrupa por Centro de Custo
@@ -542,13 +602,13 @@ def generate_export_pdf(expenses: list, export_name: str, output_path: str, filt
             sorted_exps = sorted(
                 expenses,
                 key=lambda e: (
-                    get_category_full_name(e.category, expense=e) if getattr(e, "category", None) else "ZZZZZ",
+                    _row_category_label(e) if (getattr(e, "category", None) or getattr(e, "_cat_label", None)) else "ZZZZZ",
                     e.expense_date or d_date.min,
                     e.id or 0
                 )
             )
             for exp in sorted_exps:
-                cat_name = get_category_full_name(exp.category, expense=exp) if getattr(exp, "category", None) else "Outros"
+                cat_name = _row_category_label(exp)
                 if cat_name not in grouped_expenses:
                     grouped_expenses[cat_name] = []
                 grouped_expenses[cat_name].append(exp)
@@ -610,7 +670,7 @@ def generate_export_pdf(expenses: list, export_name: str, output_path: str, filt
                 cc_code = f"{exp.cost_center.code}" if getattr(exp, 'cost_center', None) and exp.cost_center.code else "-"
                 user_name = exp.user.name if getattr(exp, 'user', None) and exp.user.name else "-"
                 desc_text = exp.description if exp.description else "-"
-                cat_name = get_category_full_name(exp.category, expense=exp) if getattr(exp, 'category', None) else "Outros"
+                cat_name = _row_category_label(exp)
 
                 row = [
                     Paragraph(f'<font color="#1F2937" size="8">{exp_counter}  {date_str}</font>', styles["Normal"]),

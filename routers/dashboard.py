@@ -127,7 +127,8 @@ def get_summary(
         ).scalar()
         return float(result or 0)
 
-    # Expenses by category (top 5)
+    # Expenses by category (top 6) — pedágio lançado junto da quilometragem
+    # aparece separado como categoria própria "Pedágio".
     cat_query = (
         base.join(models.Category, models.Expense.category_id == models.Category.id)
         .with_entities(
@@ -135,14 +136,31 @@ def get_summary(
             func.coalesce(func.sum(models.Expense.amount), 0).label("total")
         )
         .group_by(models.Category.name)
-        .order_by(func.coalesce(func.sum(models.Expense.amount), 0).desc())
-        .limit(5)
         .all()
     )
+    cat_totals = {row[0]: float(row[1] or 0) for row in cat_query}
+
+    from toll_utils import parse_toll, is_km_category_name, TOLL_LABEL
+    km_with_toll = (
+        base.join(models.Category, models.Expense.category_id == models.Category.id)
+        .filter(or_(models.Expense.notes.like("%gio:%"), models.Expense.description.like("%gio:%")))
+        .with_entities(models.Category.name, models.Expense.amount, models.Expense.description, models.Expense.notes)
+        .all()
+    )
+    for cat_name, amt, desc, notes in km_with_toll:
+        if not is_km_category_name(cat_name):
+            continue
+        toll = parse_toll(desc, notes)
+        if toll <= 0 or toll >= float(amt or 0):
+            continue
+        cat_totals[cat_name] = cat_totals.get(cat_name, 0.0) - toll
+        cat_totals[TOLL_LABEL] = cat_totals.get(TOLL_LABEL, 0.0) + toll
 
     expenses_by_category = [
-        {"category": row[0], "total": float(row[1])} for row in cat_query
-    ]
+        {"category": name, "total": round(total, 2)}
+        for name, total in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
+        if total > 0.004
+    ][:6]
 
     # Last 5 expenses
     recent = (

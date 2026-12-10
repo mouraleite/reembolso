@@ -1524,6 +1524,10 @@ const ExpensesPage = {
             <div class="detail-row"><span class="detail-key">Descrição</span><span class="detail-value">${escHtml(e.description)}</span></div>
             <div class="detail-row"><span class="detail-key">Data</span><span class="detail-value">${fmtDate(e.expense_date)}</span></div>
             <div class="detail-row"><span class="detail-key">Categoria</span><span class="detail-value">${escHtml(e.category_name)}</span></div>
+            ${(e.toll_amount > 0 && e.toll_amount < e.amount && /quilometragem|km/i.test(e.category_name || '')) ? `
+            <div class="detail-row"><span class="detail-key">Quilometragem</span><span class="detail-value">${fmt(e.amount - e.toll_amount)}</span></div>
+            <div class="detail-row"><span class="detail-key">Pedágio</span><span class="detail-value">${fmt(e.toll_amount)}</span></div>
+            ` : ''}
             <div class="detail-row"><span class="detail-key">Centro de Custo</span><span class="detail-value">${escHtml(e.cost_center_code)} | ${escHtml(e.cost_center_name)}</span></div>
             ${e.notes ? `<div class="detail-row"><span class="detail-key">Observações</span><span class="detail-value">${escHtml(e.notes)}</span></div>` : ''}
           </div>
