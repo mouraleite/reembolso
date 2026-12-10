@@ -92,6 +92,18 @@ STATUS_TRANSITIONS = {
 }
 
 
+def _own_user_ids(db: Session, user: models.User) -> list[int]:
+    """IDs de cadastro que pertencem à mesma pessoa (mesmo id ou mesmo e-mail).
+    Usado para impedir que um aprovador veja ou aprove a própria despesa,
+    mesmo que exista um cadastro duplicado com o mesmo e-mail."""
+    ids = {user.id}
+    email = (user.email or "").strip().lower()
+    if email:
+        for (uid,) in db.query(models.User.id).filter(func.lower(func.trim(models.User.email)) == email).all():
+            ids.add(uid)
+    return list(ids)
+
+
 def _can_view(expense: models.Expense, user: models.User) -> bool:
     if user.role in [models.UserRole.admin, models.UserRole.financeiro]:
         return True
@@ -585,6 +597,10 @@ def list_expenses(
                     q = q.filter(models.User.job_function_id.in_(app_func_ids))
             else:
                 q = q.filter(models.Expense.user_id == current_user.id)
+
+        # A despesa do próprio aprovador nunca entra na fila da equipe:
+        # quem aprova é o diretor/administrador.
+        q = q.filter(models.Expense.user_id.notin_(_own_user_ids(db, current_user)))
     elif user_id:
         q = q.filter(models.Expense.user_id == user_id)
 
@@ -1035,7 +1051,7 @@ def _transition(
 
     # Usuário comum/aprovador/financeiro não pode aprovar/reprovar a própria despesa (administrador pode)
     if action in ["approve", "reject"] and current_user.role != models.UserRole.admin:
-        if expense.user_id == current_user.id:
+        if expense.user_id in _own_user_ids(db, current_user):
             raise HTTPException(403, "Não é permitido aprovar ou reprovar a sua própria despesa.")
 
     # Aprovador só pode recusar se a despesa estiver aguardando aprovação (nunca após aprovada)
@@ -1828,13 +1844,14 @@ def bulk_approve_expenses(
 
     approved_count = 0
     skipped_count = 0
+    own_ids = set(_own_user_ids(db, current_user))
 
     for exp in expenses:
         if exp.status != models.ExpenseStatus.aguardando_aprovacao:
             skipped_count += 1
             continue
 
-        if current_user.role != models.UserRole.admin and exp.user_id == current_user.id:
+        if current_user.role != models.UserRole.admin and exp.user_id in own_ids:
             skipped_count += 1
             continue
 

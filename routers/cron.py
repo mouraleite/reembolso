@@ -103,6 +103,8 @@ def friday_pending_approvals(
             # O aprovador não aprova a sua própria despesa
             if exp.user_id == app_user.id:
                 continue
+            if exp.user and app_user.email and (exp.user.email or "").strip().lower() == app_user.email.strip().lower():
+                continue
 
             matched = False
             if rules:
