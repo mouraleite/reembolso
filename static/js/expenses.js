@@ -626,15 +626,33 @@ const ExpensesPage = {
   },
 
 
-  async _loadAux() {
+  // Busca os dados auxiliares (categorias, CCs, Sienge, usuários) uma única vez
+  // e reaproveita por alguns minutos; chamadas simultâneas (render da página +
+  // abertura do formulário) compartilham a mesma requisição em andamento.
+  _auxPromise: null,
+  _auxFetchedAt: 0,
+  _fetchAuxData(force = false) {
+    const fresh = this._auxPromise && (Date.now() - this._auxFetchedAt) < 120000;
+    if (!force && fresh) return this._auxPromise;
+    this._auxFetchedAt = Date.now();
+    const p = Promise.all([
+      Api.getCategories().catch(() => null),
+      Api.getCostCenters().catch(() => null),
+      Api.getSiengeCostCenters().catch(() => null),
+      Api.getUsers().catch(() => null),
+      this.ensureMileageRates().catch(() => []),
+    ]).then(res => {
+      // Não guarda em cache se alguma lista falhou, para tentar de novo na próxima vez
+      if (res.slice(0, 4).some(r => r === null)) this._auxFetchedAt = 0;
+      return res.map(r => r || []);
+    });
+    this._auxPromise = p;
+    return p;
+  },
+
+  async _loadAux(force = false) {
     try {
-      const [categories, costCenters, siengeCcs, users] = await Promise.all([
-        Api.getCategories().catch(() => []),
-        Api.getCostCenters().catch(() => []),
-        Api.getSiengeCostCenters().catch(() => []),
-        Api.getUsers().catch(() => []),
-        this.ensureMileageRates().catch(() => []),
-      ]);
+      const [categories, costCenters, siengeCcs, users] = await this._fetchAuxData(force);
       this.categories = categories || [];
       this.users = users || [];
 
@@ -1662,9 +1680,13 @@ const ExpensesPage = {
 
 
   async openForm(id = null, opts = {}) {
-    await this._loadAux();
-    await this.ensureMileageRates(true);
-    await this.loadSavedAddresses();
+    // Carrega tudo em paralelo (antes era sequencial) e reaproveita os dados
+    // auxiliares já buscados pela página de despesas.
+    await Promise.all([
+      this._loadAux(),
+      this.ensureMileageRates(true),
+      this.loadSavedAddresses(),
+    ]);
 
     let expense = null;
     if (id) {

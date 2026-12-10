@@ -174,6 +174,16 @@ const DashboardPage = {
 
     // Load notification badge count
     this._loadNotifBadge();
+
+    // Pré-carrega em segundo plano os dados da tela de despesa/quilometragem
+    setTimeout(() => {
+      try {
+        if (typeof ExpensesPage !== 'undefined') {
+          ExpensesPage._fetchAuxData && ExpensesPage._fetchAuxData();
+          ExpensesPage.loadSavedAddresses && ExpensesPage.loadSavedAddresses();
+        }
+      } catch (e) {}
+    }, 1500);
   },
 
   _onMonthChange(month) {
@@ -441,6 +451,10 @@ const DashboardPage = {
   _onManual() { return this._onPoliticas(); },
 
   async _onQuilometragem() {
+    // Dispara as buscas antes da troca de página para o formulário abrir mais rápido
+    if (typeof ExpensesPage !== 'undefined') {
+      try { ExpensesPage._fetchAuxData && ExpensesPage._fetchAuxData(); } catch (e) {}
+    }
     navigate('expenses');
     setTimeout(async () => {
       if (typeof ExpensesPage !== 'undefined' && ExpensesPage.openForm) {

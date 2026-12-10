@@ -209,11 +209,28 @@ def fetch_all_sienge_cost_centers():
             offset += page_size
     return all_results
 
+# Cache em memória da lista completa de CCs do Sienge (a busca paginada leva
+# alguns segundos e era repetida a cada abertura da tela de despesa/quilometragem).
+_CC_CACHE = {"data": None, "at": 0.0}
+_CC_CACHE_TTL = 600  # segundos
+
+
+def fetch_all_sienge_cost_centers_cached():
+    import time, copy
+    now = time.time()
+    if _CC_CACHE["data"] is not None and (now - _CC_CACHE["at"]) < _CC_CACHE_TTL:
+        return copy.deepcopy(_CC_CACHE["data"])
+    data = fetch_all_sienge_cost_centers()
+    _CC_CACHE["data"] = copy.deepcopy(data)
+    _CC_CACHE["at"] = now
+    return data
+
+
 @router.get("/cost-centers")
 def get_cost_centers(limit: int = 500, offset: int = 0, db: Session = Depends(get_db)):
     try:
         if offset == 0 and limit >= 200:
-            results = fetch_all_sienge_cost_centers()
+            results = fetch_all_sienge_cost_centers_cached()
         else:
             url = f"{BASE_URL}/cost-centers?limit={limit}&offset={offset}"
             req = urllib.request.Request(url)
@@ -265,6 +282,9 @@ def get_cost_centers(limit: int = 500, offset: int = 0, db: Session = Depends(ge
 def sync_cost_centers(db: Session = Depends(get_db)):
     try:
         results = fetch_all_sienge_cost_centers()
+        import time, copy
+        _CC_CACHE["data"] = copy.deepcopy(results)
+        _CC_CACHE["at"] = time.time()
         companies_by_code = {str(c.code): c.id for c in db.query(models.Company).all()}
         
         synced_count = 0
