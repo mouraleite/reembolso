@@ -4,7 +4,7 @@
   "description": "Sistema de gestão de reembolsos corporativos da Moura Leite",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#227F3F",
+  "background_color": "#ffffff",
   "theme_color": "#227F3F",
   "orientation": "portrait-primary",
   "lang": "pt-BR",

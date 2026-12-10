@@ -21,7 +21,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ML Reembolsos" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <link rel="manifest" href="/static/manifest.json?v=3" />
+  <link rel="manifest" href="/static/manifest.json?v=4" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/logo-icon.svg?v=2" />
   <link rel="shortcut icon" href="/static/icons/logo-icon.png?v=2" />
   <link rel="apple-touch-icon" href="/static/icons/ml-icon-maskable-192.png" />
@@ -30,8 +30,48 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/css/style.css?v=104" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    /* Tela de abertura do app (só quando aberto como app instalado). */
+    #app-abertura { display: none; }
+    @media (display-mode: standalone) {
+      #app-abertura {
+        display: flex; position: fixed; inset: 0; z-index: 99999;
+        background: #ffffff; align-items: center; justify-content: center;
+        transition: opacity .35s ease;
+      }
+    }
+    html.ios-standalone #app-abertura {
+      display: flex; position: fixed; inset: 0; z-index: 99999;
+      background: #ffffff; align-items: center; justify-content: center;
+      transition: opacity .35s ease;
+    }
+    #app-abertura img { width: min(62vw, 300px); height: auto; }
+    #app-abertura.saindo { opacity: 0; pointer-events: none; }
+  </style>
 </head>
 <body>
+
+<!-- Tela de abertura: logo ML com REEMBOLSOS -->
+<div id="app-abertura" aria-hidden="true">
+  <img src="/static/icons/abertura-reembolsos.png?v=1" alt="" />
+</div>
+<script>
+  (function () {
+    if (window.navigator.standalone === true) document.documentElement.classList.add('ios-standalone');
+    var el = document.getElementById('app-abertura');
+    var inicio = Date.now();
+    function sair() {
+      var espera = Math.max(0, 1200 - (Date.now() - inicio));
+      setTimeout(function () {
+        el.classList.add('saindo');
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 400);
+      }, espera);
+    }
+    if (document.readyState === 'complete') sair();
+    else window.addEventListener('load', sair);
+    setTimeout(sair, 5000); // nunca prender a tela se algo demorar
+  })();
+</script>
 
 <!-- ═══════════════════════════════════════════════════════════════════════════
      LOGIN SCREEN
