@@ -2109,6 +2109,21 @@ tbody tr.empty-state-row td,
     font-size: 15px !important;
   }
 
+  /* Despesas: atalhos Quilometragem + Nova Despesa lado a lado no celular */
+  .exp-header-actions {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    width: 100% !important;
+    gap: 8px !important;
+  }
+  .exp-header-actions .btn {
+    width: 100% !important;
+    justify-content: center !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    white-space: nowrap !important;
+  }
+
   /* ── Dashboard responsive fixes on mobile ───────────────────────────────── */
   .page-header {
     flex-direction: column !important;

@@ -339,7 +339,11 @@ const ExpensesPage = {
         <div>
           <h1 class="page-title">Despesas</h1>
         </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <div class="exp-header-actions" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-secondary" id="btn-new-km" title="Registrar despesa de quilometragem">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--ml-pink,#e91e8c);flex-shrink:0;"><circle cx="12" cy="10" r="3"/><path d="M12 2a8 8 0 0 0-8 8c0 5.333 8 14 8 14s8-8.667 8-14a8 8 0 0 0-8-8z"/></svg>
+            Quilometragem
+          </button>
           <button class="btn btn-primary" id="btn-new-expense">＋ Nova Despesa</button>
         </div>
       </div>
@@ -498,6 +502,7 @@ const ExpensesPage = {
 
     // Bind events
     document.getElementById('btn-new-expense').addEventListener('click', () => this.openForm());
+    document.getElementById('btn-new-km').addEventListener('click', () => this.openForm(null, { forceKm: true }));
     document.getElementById('reload-expenses-btn').addEventListener('click', () => this.loadExpenses());
     document.getElementById('btn-bulk-approve')?.addEventListener('click', () => this.bulkApproveExpenses());
     document.getElementById('btn-exec-report')?.addEventListener('click', () => this.exportSelected());
