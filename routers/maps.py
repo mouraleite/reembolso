@@ -172,18 +172,50 @@ def calculate_route(
 
 
 def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Session) -> None:
-    """Acrescenta à rota o valor estimado pelo Google (total da ida) e o último valor usado em
-    cada praça (memória das despesas já lançadas). Qualquer falha só deixa os campos vazios."""
+    """Acrescenta à rota: valor estimado pelo Google (total da ida e por praça) e o último valor
+    usado em cada praça (memória das despesas já lançadas). Qualquer falha só deixa os campos vazios."""
     route_info["toll_estimate"] = None
     route_info["toll_memory"] = {}
     segments = route_info.pop("_toll_segments", None) or []
+
+    # 1) Total da rota no Google (já pedido em paralelo, com o traçado detalhado)
+    est = None
+    try:
+        if google_future is not None:
+            est = google_future.result(timeout=9)
+        elif google_routes.is_configured():
+            oc, dc = route_info.get("origin_coords"), route_info.get("dest_coords")
+            if oc and dc:
+                est = google_routes.estimate_tolls(float(oc[0]), float(oc[1]), float(dc[0]), float(dc[1]))
+    except Exception as e:
+        logger.warning(f"[maps_router] Estimativa de pedágio do Google indisponível: {e}")
+
+    # 2) Praças: o traçado do Google é bem detalhado; se for o mesmo caminho (distância parecida)
+    #    e achar pelo menos as mesmas praças, ele manda (o do Azure às vezes passa longe das cabines).
+    try:
+        g_coords = (est or {}).get("coordinates") or []
+        g_km = (est or {}).get("distance_km") or 0
+        a_km = float(route_info.get("distance_km") or 0)
+        if g_coords and g_km and a_km and abs(g_km - a_km) <= max(3.0, 0.08 * a_km):
+            g_labels, g_segs = azure_maps._plazas_with_segments(g_coords)
+            cur = route_info.get("toll_points") or []
+            if g_labels and len(g_labels) == len(g_segs) and len(g_labels) >= len(cur):
+                route_info["toll_points"] = g_labels
+                route_info["toll_sections_count"] = len(g_labels)
+                route_info["has_tolls"] = True
+                segments = g_segs
+    except Exception as e:
+        logger.warning(f"[maps_router] Falha ao conferir praças no traçado do Google: {e}")
+    if est:
+        est.pop("coordinates", None)
+
+    # 3) Valor de cada praça: tarifa de cabine e com tag (Sem Parar e similares têm desconto em
+    #    várias concessionárias). Prefere a de tag quando o Google a conhece.
     plaza_values: List[Optional[float]] = []
     cabin_values: List[Optional[float]] = []
     tag_values: List[Optional[float]] = []
     try:
         if segments and len(segments) == len(route_info.get("toll_points") or []):
-            # Tarifa de cabine e tarifa com tag (Sem Parar e similares têm desconto em várias
-            # concessionárias). Prefere a de tag quando o Google a conhece.
             tag_passes = google_routes.toll_passes() or ["BR_SEM_PARAR"]
             with ThreadPoolExecutor(max_workers=2) as ex:
                 f_cab = ex.submit(google_routes.estimate_plaza_tolls, segments, [])
@@ -192,32 +224,18 @@ def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Sessio
             plaza_values = [t if t else c for c, t in zip(cabin_values, tag_values)]
     except Exception as e:
         logger.warning(f"[maps_router] Valores por praça do Google indisponíveis: {e}")
-    try:
-        est = None
-        if google_future is not None:
-            est = google_future.result(timeout=9)
-        elif google_routes.is_configured():
-            oc, dc = route_info.get("origin_coords"), route_info.get("dest_coords")
-            if oc and dc:
-                est = google_routes.estimate_tolls(float(oc[0]), float(oc[1]), float(dc[0]), float(dc[1]))
-        if est:
-            route_info["toll_estimate"] = {
-                "source": "google",
-                "has_tolls": bool(est.get("has_tolls")),
-                "amount": est.get("amount"),
-                "plaza_values": plaza_values,
-                "plaza_values_cabin": cabin_values,
-                "plaza_values_tag": tag_values,
-            }
-        elif any(v for v in plaza_values):
-            route_info["toll_estimate"] = {
-                "source": "google", "has_tolls": True, "amount": None,
-                "plaza_values": plaza_values,
-                "plaza_values_cabin": cabin_values, "plaza_values_tag": tag_values,
-            }
-    except Exception as e:
-        logger.warning(f"[maps_router] Estimativa de pedágio do Google indisponível: {e}")
 
+    if est or any(v for v in plaza_values):
+        route_info["toll_estimate"] = {
+            "source": "google",
+            "has_tolls": bool((est or {}).get("has_tolls")) or any(v for v in plaza_values),
+            "amount": (est or {}).get("amount"),
+            "plaza_values": plaza_values,
+            "plaza_values_cabin": cabin_values,
+            "plaza_values_tag": tag_values,
+        }
+
+    # 4) Último valor lançado em cada praça
     try:
         points = route_info.get("toll_points") or []
         if points:
@@ -225,4 +243,3 @@ def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Sessio
             route_info["toll_memory"] = plaza_value_memory(db, points)
     except Exception as e:
         logger.warning(f"[maps_router] Memória de valores por praça indisponível: {e}")
-

@@ -165,8 +165,10 @@ def find_toll_plazas(coordinates: Sequence[Sequence[float]], tolerance: float = 
     # Remove duplicatas muito próximas (mesma praça cadastrada duas vezes)
     result = []
     for p in found:
-        if result and p["route_pos_m"] - result[-1]["route_pos_m"] < 500 and \
-                (not p["name"] or p["name"].lower() == result[-1]["name"].lower()):
+        # Mesma praça cadastrada duas vezes no OSM (ex.: Boituva, ~900 m de distância)
+        if result and ((p["route_pos_m"] - result[-1]["route_pos_m"] < 500 and not p["name"]) or
+                       (p["route_pos_m"] - result[-1]["route_pos_m"] < 2500 and p["name"] and
+                        p["name"].lower() == result[-1]["name"].lower())):
             continue
         result.append(p)
     return result
