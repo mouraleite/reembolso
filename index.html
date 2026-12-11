@@ -53,6 +53,19 @@
       margin: 100px 0 0 -115px;
     }
     #app-abertura.saindo { opacity: 0; pointer-events: none; }
+    /* Enquanto confere o login (ao voltar da Microsoft ou ao reabrir com sessão
+       salva), mostra "Entrando..." em vez da tela de entrar, para não parecer
+       que voltou para o começo. */
+    #auth-carregando {
+      position: fixed; inset: 0; z-index: 9000; background: #f8fafc;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 16px; font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif; color: #475569; font-size: 15px;
+    }
+    #auth-carregando .auth-spin {
+      width: 36px; height: 36px; border-radius: 50%;
+      border: 3.5px solid #e2e8f0; border-top-color: #1B5E20; animation: auth-giro .8s linear infinite;
+    }
+    @keyframes auth-giro { to { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
@@ -111,6 +124,34 @@
     </div>
   </div>
 </div>
+
+<!-- Tela "Entrando..." enquanto o login é conferido -->
+<div id="auth-carregando" class="hidden" aria-live="polite">
+  <div class="auth-spin"></div>
+  <div>Entrando no sistema...</div>
+</div>
+<script>
+  (function () {
+    try {
+      var temToken = /[?&#]token=/.test(window.location.search + window.location.hash) ||
+        !!(localStorage.getItem('ml_token') || localStorage.getItem('token')) ||
+        /(?:^|;\s*)(?:ml_token|token)=[^;]+/.test(document.cookie);
+      if (temToken) {
+        document.getElementById('login-screen').classList.add('hidden');
+        document.getElementById('auth-carregando').classList.remove('hidden');
+        // Se o servidor não responder, volta a mostrar a tela de entrar.
+        setTimeout(function () {
+          var c = document.getElementById('auth-carregando');
+          var shell = document.getElementById('app-shell');
+          if (c && !c.classList.contains('hidden') && shell && shell.classList.contains('hidden')) {
+            c.classList.add('hidden');
+            document.getElementById('login-screen').classList.remove('hidden');
+          }
+        }, 30000);
+      }
+    } catch (e) {}
+  })();
+</script>
 
 <!-- ═══════════════════════════════════════════════════════════════════════════
      APP SHELL
@@ -242,6 +283,6 @@
 <script src="/static/js/exports.js?v=114"></script>
 <script src="/static/js/payment_calendar.js?v=107"></script>
 <script src="/static/js/admin.js?v=107"></script>
-<script src="/static/js/app.js?v=108"></script>
+<script src="/static/js/app.js?v=109"></script>
 </body>
 </html>

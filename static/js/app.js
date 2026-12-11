@@ -306,7 +306,12 @@ function navigate(page, updateHistory = true) {
 // ══════════════════════════════════════════════════════════════════════════════
 // AUTH
 // ══════════════════════════════════════════════════════════════════════════════
+function hideAuthLoading() {
+  document.getElementById('auth-carregando')?.classList.add('hidden');
+}
+
 function showLogin() {
+  hideAuthLoading();
   document.getElementById('login-screen').classList.remove('hidden');
   document.getElementById('app-shell').classList.add('hidden');
 }
@@ -328,6 +333,7 @@ function showApp(user) {
     ExpensesPage.categories = [];
     ExpensesPage.users = [];
   }
+  hideAuthLoading();
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
 
