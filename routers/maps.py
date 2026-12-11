@@ -1,11 +1,14 @@
 import os
 import logging
 from typing import Optional, List, Tuple, Dict, Any
+from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 import models, auth
-from services import azure_maps
+from database import get_db
+from services import azure_maps, google_routes
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +23,10 @@ class RouteRequest(BaseModel):
 
 
 @router.get("/status")
-def maps_status(current_user: models.User = Depends(auth.get_current_user)):
+def maps_status(
+    check_google: bool = Query(False, description="Faz uma consulta de teste de pedágio no Google (Botucatu → Ribeirão Preto)"),
+    current_user: models.User = Depends(auth.get_current_user)
+):
     """
     Endpoint de diagnóstico para confirmar o status da integração com o Azure Maps via Entra ID.
     """
@@ -33,7 +39,12 @@ def maps_status(current_user: models.User = Depends(auth.get_current_user)):
         "azure_maps_configured": configured,
         "token_obtained": token_ok,
         "active_provider": "azure_maps" if (configured and token_ok) else "fallback_osm",
-        "client_id_prefix": (client_id[:8] + "...") if client_id else None
+        "client_id_prefix": (client_id[:8] + "...") if client_id else None,
+        "google_routes_configured": google_routes.is_configured(),
+        "google_toll_test": (
+            google_routes.estimate_tolls(-22.8858, -48.4450, -21.1775, -47.8103)
+            if (check_google and google_routes.is_configured()) else None
+        ),
     }
 
 
@@ -105,7 +116,8 @@ def reverse_geocoding(
 @router.post("/route")
 def calculate_route(
     req: RouteRequest,
-    current_user: models.User = Depends(auth.get_current_user)
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db)
 ):
     """
     Calcula distância e traçado de rota entre origem e destino via Azure Maps Route Directions API.
@@ -120,17 +132,33 @@ def calculate_route(
     if clean_origin.lower() == clean_dest.lower():
         raise HTTPException(status_code=400, detail="Ponto Inicial e Final não podem ser iguais.")
 
+    o_coords = tuple(req.origin_coords) if req.origin_coords and len(req.origin_coords) == 2 else None
+    d_coords = tuple(req.dest_coords) if req.dest_coords and len(req.dest_coords) == 2 else None
+
     try:
-        route_info = azure_maps.calculate_route(
-            origin=clean_origin,
-            dest=clean_dest,
-            origin_coords=tuple(req.origin_coords) if req.origin_coords and len(req.origin_coords) == 2 else None,
-            dest_coords=tuple(req.dest_coords) if req.dest_coords and len(req.dest_coords) == 2 else None
-        )
+        # Com as coordenadas já escolhidas, o valor do pedágio (Google) é pedido em paralelo à rota.
+        google_future = None
+        executor = None
+        if o_coords and d_coords and google_routes.is_configured():
+            executor = ThreadPoolExecutor(max_workers=1)
+            google_future = executor.submit(google_routes.estimate_tolls,
+                                            float(o_coords[0]), float(o_coords[1]),
+                                            float(d_coords[0]), float(d_coords[1]))
+        try:
+            route_info = azure_maps.calculate_route(
+                origin=clean_origin,
+                dest=clean_dest,
+                origin_coords=o_coords,
+                dest_coords=d_coords
+            )
+        finally:
+            if executor:
+                executor.shutdown(wait=False)
 
         if not route_info or "distance_km" not in route_info:
             raise HTTPException(status_code=500, detail="Não foi possível calcular a rota para os endereços informados.")
 
+        _attach_toll_estimates(route_info, google_future, db)
         return route_info
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -141,3 +169,34 @@ def calculate_route(
     except Exception as e:
         logger.error(f"[maps_router] Erro inesperado ao calcular rota: {e}")
         raise HTTPException(status_code=500, detail="Erro interno ao processar rota.")
+
+
+def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Session) -> None:
+    """Acrescenta à rota o valor estimado pelo Google (total da ida) e o último valor usado em
+    cada praça (memória das despesas já lançadas). Qualquer falha só deixa os campos vazios."""
+    route_info["toll_estimate"] = None
+    route_info["toll_memory"] = {}
+    try:
+        est = None
+        if google_future is not None:
+            est = google_future.result(timeout=9)
+        elif google_routes.is_configured():
+            oc, dc = route_info.get("origin_coords"), route_info.get("dest_coords")
+            if oc and dc:
+                est = google_routes.estimate_tolls(float(oc[0]), float(oc[1]), float(dc[0]), float(dc[1]))
+        if est:
+            route_info["toll_estimate"] = {
+                "source": "google",
+                "has_tolls": bool(est.get("has_tolls")),
+                "amount": est.get("amount"),
+            }
+    except Exception as e:
+        logger.warning(f"[maps_router] Estimativa de pedágio do Google indisponível: {e}")
+
+    try:
+        points = route_info.get("toll_points") or []
+        if points:
+            from toll_utils import plaza_value_memory
+            route_info["toll_memory"] = plaza_value_memory(db, points)
+    except Exception as e:
+        logger.warning(f"[maps_router] Memória de valores por praça indisponível: {e}")

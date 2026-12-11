@@ -65,3 +65,51 @@ def split_km_toll(expense) -> Tuple[float, float]:
     if toll <= 0 or toll >= amount:
         return amount, 0.0
     return round(amount - toll, 2), toll
+
+
+_PLAZA_ITEM_RE = re.compile(r"^\s*\d+\.\s*(.+?):\s*R\$\s*([\d.,]+)\s*$")
+
+
+def parse_plaza_values(description: Optional[str], notes: Optional[str]) -> List[Tuple[str, float]]:
+    """[(nome da praça, valor de ida)] a partir de "[Praças: 1. Nome: R$ 9,40; 2. ...]"."""
+    out: List[Tuple[str, float]] = []
+    for item in parse_toll_points(description, notes):
+        m = _PLAZA_ITEM_RE.match(item)
+        if not m:
+            continue
+        val = _parse_brl(m.group(2))
+        if val is not None:
+            out.append((m.group(1).strip(), round(val, 2)))
+    return out
+
+
+def plaza_value_memory(db, plaza_names: List[str], scan_limit: int = 400) -> dict:
+    """Último valor (> 0) lançado para cada praça, lido das despesas de quilometragem mais recentes
+    de todos os colaboradores (reprovadas não contam). Chave: nome exato da praça."""
+    # Nomes genéricos ("Praça de Pedágio 1", "... (Trecho pedagiado)") não identificam uma praça.
+    wanted = {
+        n.strip().lower(): n for n in plaza_names
+        if n and n.strip()
+        and not re.match(r"^\s*pra[cç]a de ped[aá]gio \d+\s*$", n, re.IGNORECASE)
+        and "trecho pedagiado" not in n.lower()
+    }
+    if not wanted:
+        return {}
+    import models
+    rows = (
+        db.query(models.Expense.description, models.Expense.notes)
+        .filter(models.Expense.notes.like("%[Praças:%"))
+        .filter(models.Expense.status != models.ExpenseStatus.rejeitado)
+        .order_by(models.Expense.created_at.desc())
+        .limit(scan_limit)
+        .all()
+    )
+    found: dict = {}
+    for desc, notes in rows:
+        for name, val in parse_plaza_values(desc, notes):
+            key = name.lower()
+            if key in wanted and wanted[key] not in found and val > 0:
+                found[wanted[key]] = val
+        if len(found) == len(wanted):
+            break
+    return found

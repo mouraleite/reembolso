@@ -3853,9 +3853,16 @@ const ExpensesPage = {
       const total = calcDist * rate;
 
 
-      // Detecção de pedágios na rota via Azure Maps
-      const hasTolls = Boolean(routeRes.has_tolls);
-      const apiTollAmount = (routeRes.toll_amount !== null && routeRes.toll_amount !== undefined) ? parseFloat(routeRes.toll_amount) : null;
+      // Detecção de pedágios na rota (praças pela base OSM/Azure; valor estimado pelo Google
+      // Routes API e último valor usado em cada praça, quando disponíveis)
+      const tollEstimate = routeRes.toll_estimate || null;
+      const googleAmount = (tollEstimate && parseFloat(tollEstimate.amount) > 0) ? parseFloat(tollEstimate.amount) : null;
+      const tollMemory = (routeRes.toll_memory && typeof routeRes.toll_memory === 'object') ? routeRes.toll_memory : {};
+      const hasTolls = Boolean(routeRes.has_tolls) || googleAmount !== null;
+      const apiTollAmount = googleAmount !== null
+        ? googleAmount
+        : ((routeRes.toll_amount !== null && routeRes.toll_amount !== undefined) ? parseFloat(routeRes.toll_amount) : null);
+      const fmtBRL = (v) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
       const tollSectionsCount = routeRes.toll_sections_count || 0;
       const tollPoints = Array.isArray(routeRes.toll_points) ? routeRes.toll_points : [];
 
@@ -3872,10 +3879,12 @@ const ExpensesPage = {
         if (tollCard) tollCard.style.display = 'block';
         if (tollBadge) {
           const count = tollPoints.length || tollSectionsCount;
-          tollBadge.textContent = count > 0 ? `${count} pedágio(s) detectado(s)` : 'Azure Maps';
+          tollBadge.textContent = count > 0 ? `${count} pedágio(s) detectado(s)` : 'Pedágio na rota';
         }
         if (tollNotice) {
-          tollNotice.textContent = 'O Azure Maps identificou as praças de pedágio no trajeto. Informe o valor unitário de ida de cada praça (comprovante dispensado; caso isenta, mantenha R$ 0,00).';
+          tollNotice.textContent = tollPoints.length > 0
+            ? 'Identificamos as praças de pedágio no trajeto. Confira o valor de ida de cada praça (comprovante dispensado; caso isenta, deixe R$ 0,00).'
+            : 'Há pedágio no trajeto. Confira o valor total de ida (comprovante dispensado; caso isento, deixe R$ 0,00).';
         }
 
         if (tollListEl) {
@@ -3896,8 +3905,26 @@ const ExpensesPage = {
                   matchedVal = parseFloat(favTolls[idx].amount !== undefined ? favTolls[idx].amount : favTolls[idx].value) || 0;
                 }
               }
-              return { name, value: matchedVal };
+              if (matchedVal > 0) return { name, value: matchedVal, source: 'fav' };
+              const memVal = parseFloat(tollMemory[name]) || 0;
+              if (memVal > 0) return { name, value: memVal, source: 'mem' };
+              return { name, value: 0, source: '' };
             });
+
+            // Google dá o total da ida: o que falta para fechar esse total vai para as praças sem valor
+            const unknownIdx = plazaValues.map((p, i) => (p.value > 0 ? -1 : i)).filter(i => i >= 0);
+            if (googleAmount !== null && unknownIdx.length > 0) {
+              const knownSum = plazaValues.reduce((acc, p) => acc + (p.value || 0), 0);
+              const remCents = Math.round((googleAmount - knownSum) * 100);
+              if (remCents > 0) {
+                const each = Math.floor(remCents / unknownIdx.length);
+                unknownIdx.forEach((i, k) => {
+                  const cents = each + (k === unknownIdx.length - 1 ? remCents - each * unknownIdx.length : 0);
+                  plazaValues[i].value = cents / 100;
+                  plazaValues[i].source = 'google';
+                });
+              }
+            }
 
             // Guarda snapshot dos valores originais carregados do favorito para detecção de alterações
             if (ExpensesPage._activeFavorite) {
@@ -3905,18 +3932,26 @@ const ExpensesPage = {
               ExpensesPage._favoriteChangeDismissed = false;
             }
 
-            const hasRestoredFav = Boolean(ExpensesPage._activeFavorite && plazaValues.some(p => p.value > 0));
+            const hasRestoredFav = plazaValues.some(p => p.source === 'fav');
+            const hasAuto = plazaValues.some(p => p.source === 'mem' || p.source === 'google');
+            const srcLabel = { fav: 'favorito', mem: 'último valor usado', google: 'estimativa Google' };
+            const plazaSum = plazaValues.reduce((acc, p) => acc + (p.value || 0), 0);
+            const googleHint = googleAmount !== null
+              ? `<div style="font-size:11px;color:#78350f;margin-top:6px;">Estimativa do Google para a ida: <strong>${fmtBRL(googleAmount)}</strong>${Math.abs(plazaSum - googleAmount) >= 0.05 ? ` (soma das praças: ${fmtBRL(plazaSum)})` : ''}. Confira e ajuste se o valor pago foi diferente.</div>`
+              : '';
 
             tollListEl.innerHTML = `
               <div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:8px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                 <span>📍</span>
                 <span>Praças identificadas na rota (${tollPoints.length}):</span>
                 ${hasRestoredFav ? `<span style="font-size:11px;font-weight:700;color:#15803d;background:#dcfce7;border:1px solid #86efac;padding:1px 7px;border-radius:12px;margin-left:auto;">Valores restaurados do favorito ⭐</span>` : ''}
+                ${hasAuto && !hasRestoredFav ? `<span style="font-size:11px;font-weight:700;color:#1d4ed8;background:#dbeafe;border:1px solid #93c5fd;padding:1px 7px;border-radius:12px;margin-left:auto;">Valores preenchidos automaticamente</span>` : ''}
               </div>
               ${plazaValues.map((p, idx) => `
                 <div class="km-toll-plaza-row">
                   <div class="km-toll-plaza-name">
                     <span class="km-toll-plaza-idx">${idx + 1}.</span> ${escHtml(p.name)}
+                    ${p.source && p.value > 0 ? `<span style="font-size:10px;font-weight:600;color:#64748b;margin-left:4px;">(${srcLabel[p.source] || ''})</span>` : ''}
                   </div>
                   <div class="km-toll-plaza-input-wrap">
                     <span class="km-toll-prefix">R$</span>
@@ -3924,6 +3959,7 @@ const ExpensesPage = {
                   </div>
                 </div>
               `).join('')}
+              ${googleHint}
             `;
             tollListEl.style.display = 'block';
             if (generalWrap) generalWrap.style.display = 'none';
@@ -3940,12 +3976,15 @@ const ExpensesPage = {
 
         if (plazaValues.length > 0) {
           initialTollUnit = plazaValues.reduce((acc, p) => acc + (p.value || 0), 0);
-        } else if (apiTollAmount && apiTollAmount > 0) {
-          initialTollUnit = apiTollAmount;
-          if (tollInput) tollInput.value = apiTollAmount.toFixed(2).replace('.', ',');
         } else if (ExpensesPage._activeFavorite?.toll_total > 0) {
           initialTollUnit = ExpensesPage._activeFavorite.toll_total;
           if (tollInput) tollInput.value = initialTollUnit.toFixed(2).replace('.', ',');
+        } else if (apiTollAmount && apiTollAmount > 0) {
+          initialTollUnit = apiTollAmount;
+          if (tollInput) tollInput.value = apiTollAmount.toFixed(2).replace('.', ',');
+          if (tollNotice && googleAmount !== null) {
+            tollNotice.textContent = `Há pedágio no trajeto. Valor de ida preenchido pela estimativa do Google (${fmtBRL(googleAmount)}); confira e ajuste se o valor pago foi diferente (comprovante dispensado).`;
+          }
         } else {
           initialTollUnit = 0;
           if (tollInput) tollInput.value = '';
