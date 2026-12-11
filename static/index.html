@@ -28,7 +28,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=104" />
+  <link rel="stylesheet" href="/static/css/style.css?v=105" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 </head>
 <body>
@@ -221,5 +221,26 @@
 <script src="/static/js/payment_calendar.js?v=107"></script>
 <script src="/static/js/admin.js?v=107"></script>
 <script src="/static/js/app.js?v=109"></script>
+  <script>
+    // iPhone (app instalado): no iOS 26 a tela visivel as vezes fica mais curta
+    // que a tela real e o menu inferior "flutua" acima do fim da tela.
+    // Mede a diferenca e empurra o menu para baixo (so iOS; Android nao muda).
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var standalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      if (!isIOS || !standalone) return;
+      function ajustar() {
+        var w = window.innerWidth, h = window.innerHeight;
+        var telaH = w <= h ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+        var gap = telaH - h;
+        if (!(gap > 0 && gap <= 100)) gap = 0;
+        document.documentElement.style.setProperty('--ios-bottom-gap', gap + 'px');
+      }
+      ajustar();
+      window.addEventListener('resize', ajustar);
+      window.addEventListener('orientationchange', function () { setTimeout(ajustar, 300); });
+    })();
+  </script>
 </body>
 </html>

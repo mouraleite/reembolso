@@ -2992,11 +2992,17 @@ tbody tr.empty-state-row td,
   }
 
   @media (max-width: 768px) {
+    /* Barra inferior mais baixa no iPhone: encosta no fim real da tela
+       (--ios-bottom-gap corrige o bug do iOS 26 no app instalado, em que o
+       fixed bottom:0 fica acima do fim da tela) e usa so parte da area da
+       barra inicial, para os icones ficarem mais perto da borda. */
     .mobile-bottom-nav {
-      height: calc(60px + env(safe-area-inset-bottom, 0px)) !important;
+      bottom: calc(-1 * var(--ios-bottom-gap, 0px)) !important;
+      height: calc(56px + max(4px, env(safe-area-inset-bottom, 0px) - 16px)) !important;
+      padding-bottom: max(4px, env(safe-area-inset-bottom, 0px) - 16px) !important;
     }
     .main-content {
-      padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)) !important;
+      padding-bottom: calc(68px + max(4px, env(safe-area-inset-bottom, 0px) - 16px)) !important;
     }
     .modal-overlay {
       padding-top: calc(10px + env(safe-area-inset-top, 0px)) !important;
