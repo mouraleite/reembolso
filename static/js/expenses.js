@@ -3739,7 +3739,7 @@ const ExpensesPage = {
 
               return `
                 <div class="autocomplete-item${isPlace ? ' autocomplete-item-place' : ''}" data-address="${escHtml(cleanAddress)}"${coordAttrs}>
-                  <span class="autocomplete-item-title">${isPlace ? '🏢' : '📍'} ${escHtml(mainName)}${catBadge}</span>
+                  <span class="autocomplete-item-title">${isPlace ? '🏢' : (item.kind === 'city' ? '🏙️' : '📍')} ${escHtml(mainName)}${catBadge}</span>
                   <span class="autocomplete-item-sub">${escHtml(subText)}</span>
                 </div>`;
             }).join('');

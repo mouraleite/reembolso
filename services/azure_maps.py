@@ -446,6 +446,69 @@ def _format_azure_result(item: Dict[str, Any], fallback_query: str) -> Optional[
     }
 
 
+def _norm_txt(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t or "")
+    return "".join(c for c in t if not unicodedata.combining(c)).lower().strip()
+
+
+def _search_cities(query: str, headers: dict, limit: int = 3) -> List[Dict[str, Any]]:
+    """Cidades (municípios) cujo nome começa com o texto digitado. A busca geral do Azure
+    prioriza ruas e estabelecimentos e deixava de fora cidades como Itu."""
+    q = _norm_txt(query)
+    if len(q) < 3:
+        return []
+    params = {
+        "api-version": "1.0",
+        "countrySet": "BR",
+        "language": "pt-BR",
+        "limit": 10,
+        "typeahead": "true",
+        "idxSet": "Geo",
+        "query": query,
+    }
+    try:
+        resp = _get_http_session().get("https://atlas.microsoft.com/search/fuzzy/json",
+                                       params=params, headers=headers, timeout=6)
+        if resp.status_code != 200:
+            return []
+        exact, prefix = [], []
+        for item in resp.json().get("results", []):
+            if item.get("entityType") != "Municipality":
+                continue
+            addr = item.get("address", {}) or {}
+            pos = item.get("position", {}) or {}
+            city = addr.get("municipality") or (addr.get("freeformAddress") or "").split(",")[0]
+            if not city or pos.get("lat") is None:
+                continue
+            n = _norm_txt(city)
+            if not n.startswith(q):
+                continue
+            uf = addr.get("countrySubdivisionCode") or addr.get("countrySubdivision") or ""
+            uf = uf.split("-")[-1] if "-" in uf else uf
+            uf_label = uf.upper() if len(uf) <= 3 else uf
+            entry = {
+                "main_name": city,
+                "sub_text": " • ".join(p for p in ["Cidade", uf_label] if p),
+                "formatted_address": f"{city} - {uf_label}" if uf_label else city,
+                "kind": "city",
+                "lat": float(pos["lat"]),
+                "lon": float(pos["lon"]),
+                "provider": "azure_maps",
+            }
+            (exact if n == q else prefix).append(entry)
+        seen, out = set(), []
+        for e in exact + prefix:
+            k = (e["main_name"].lower(), e["sub_text"].lower())
+            if k not in seen:
+                seen.add(k)
+                out.append(e)
+        return out[:limit]
+    except Exception as e:
+        logger.warning(f"[azure_maps] Falha na busca de cidades: {e}")
+        return []
+
+
 def search_places(
     query: str,
     limit: int = 7,
@@ -478,6 +541,25 @@ def search_places(
         params["lat"] = lat
         params["lon"] = lon
 
+    from concurrent.futures import ThreadPoolExecutor
+    city_pool = ThreadPoolExecutor(max_workers=1)
+    city_future = city_pool.submit(_search_cities, clean_query, headers)
+    city_pool.shutdown(wait=False)
+
+    def with_cities(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        try:
+            cities = city_future.result(timeout=7)
+        except Exception:
+            cities = []
+        if not cities:
+            return results
+        # Cidade com o nome exato vem primeiro; parecidas depois dos estabelecimentos
+        q = _norm_txt(clean_query)
+        exact = [c for c in cities if _norm_txt(c["main_name"]) == q]
+        others = [c for c in cities if c not in exact][:1]
+        rest = [r for r in results if r.get("kind") != "city"]
+        return (exact + rest[:max(0, limit - len(exact) - len(others))] + others)[:limit]
+
     try:
         resp = _get_http_session().get(
             "https://atlas.microsoft.com/search/fuzzy/json",
@@ -485,7 +567,7 @@ def search_places(
         )
         if resp.status_code != 200:
             logger.warning(f"[azure_maps] Status {resp.status_code} na busca fuzzy. Usando busca de endereço.")
-            return search_address(clean_query, limit=limit)
+            return with_cities(search_address(clean_query, limit=limit))
 
         places, addresses, seen = [], [], set()
         for item in resp.json().get("results", []):
@@ -501,11 +583,11 @@ def search_places(
         # Estabelecimentos primeiro (é o que a pessoa digitou pelo nome), depois endereços
         results = (places + addresses)[:limit]
         if not results:
-            return search_address(clean_query, limit=limit)
-        return results
+            results = search_address(clean_query, limit=limit)
+        return with_cities(results)
     except Exception as e:
         logger.warning(f"[azure_maps] Exceção na busca fuzzy: {e}. Usando busca de endereço.")
-        return search_address(clean_query, limit=limit)
+        return with_cities(search_address(clean_query, limit=limit))
 
 
 def reverse_geocode(lat: float, lon: float) -> Optional[Dict[str, Any]]:
