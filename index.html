@@ -31,21 +31,27 @@
   <link rel="stylesheet" href="/static/css/style.css?v=104" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    /* Tela de abertura do app (só quando aberto como app instalado). */
+    /* Tela de abertura do app (só quando aberto como app instalado).
+       A árvore fica no mesmo lugar e tamanho do ícone que o Android mostra
+       ao abrir o app, para as duas telas parecerem uma só; a palavra
+       REEMBOLSOS aparece logo abaixo. */
     #app-abertura { display: none; }
     @media (display-mode: standalone) {
-      #app-abertura {
-        display: flex; position: fixed; inset: 0; z-index: 99999;
-        background: #ffffff; align-items: center; justify-content: center;
-        transition: opacity .35s ease;
-      }
+      #app-abertura { display: block; }
     }
-    html.ios-standalone #app-abertura {
-      display: flex; position: fixed; inset: 0; z-index: 99999;
-      background: #ffffff; align-items: center; justify-content: center;
+    html.ios-standalone #app-abertura { display: block; }
+    #app-abertura {
+      position: fixed; inset: 0; z-index: 99999; background: #ffffff;
       transition: opacity .35s ease;
     }
-    #app-abertura img { width: min(62vw, 300px); height: auto; }
+    #app-abertura .abertura-arvore {
+      position: absolute; left: 50%; top: 50%; width: 170px; height: 170px;
+      margin: -85px 0 0 -85px; border-radius: 50%;
+    }
+    #app-abertura .abertura-palavra {
+      position: absolute; left: 50%; top: 50%; width: 230px; height: auto;
+      margin: 100px 0 0 -115px;
+    }
     #app-abertura.saindo { opacity: 0; pointer-events: none; }
   </style>
 </head>
@@ -53,15 +59,19 @@
 
 <!-- Tela de abertura: logo ML com REEMBOLSOS -->
 <div id="app-abertura" aria-hidden="true">
-  <img src="/static/icons/abertura-reembolsos.png?v=1" alt="" />
+  <img class="abertura-arvore" src="/static/icons/abertura-arvore.png?v=1" alt="" />
+  <img class="abertura-palavra" src="/static/icons/abertura-palavra.png?v=1" alt="" />
 </div>
 <script>
   (function () {
     if (window.navigator.standalone === true) document.documentElement.classList.add('ios-standalone');
     var el = document.getElementById('app-abertura');
     var inicio = Date.now();
+    var saiu = false;
     function sair() {
-      var espera = Math.max(0, 1200 - (Date.now() - inicio));
+      if (saiu) return;
+      saiu = true;
+      var espera = Math.max(0, 1500 - (Date.now() - inicio));
       setTimeout(function () {
         el.classList.add('saindo');
         setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 400);
