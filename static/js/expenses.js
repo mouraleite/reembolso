@@ -3857,6 +3857,7 @@ const ExpensesPage = {
       // Routes API e último valor usado em cada praça, quando disponíveis)
       const tollEstimate = routeRes.toll_estimate || null;
       const googleAmount = (tollEstimate && parseFloat(tollEstimate.amount) > 0) ? parseFloat(tollEstimate.amount) : null;
+      const googlePlazaVals = (tollEstimate && Array.isArray(tollEstimate.plaza_values)) ? tollEstimate.plaza_values : [];
       const tollMemory = (routeRes.toll_memory && typeof routeRes.toll_memory === 'object') ? routeRes.toll_memory : {};
       const hasTolls = Boolean(routeRes.has_tolls) || googleAmount !== null;
       const apiTollAmount = googleAmount !== null
@@ -3908,6 +3909,12 @@ const ExpensesPage = {
               if (matchedVal > 0) return { name, value: matchedVal, source: 'fav' };
               const memVal = parseFloat(tollMemory[name]) || 0;
               if (memVal > 0) return { name, value: memVal, source: 'mem' };
+              const gVal = parseFloat(googlePlazaVals[idx]) || 0;
+              if (gVal > 0) {
+                const tagVals = (tollEstimate && Array.isArray(tollEstimate.plaza_values_tag)) ? tollEstimate.plaza_values_tag : [];
+                const isTag = (parseFloat(tagVals[idx]) || 0) > 0;
+                return { name, value: gVal, source: isTag ? 'google_tag' : 'google_plaza' };
+              }
               return { name, value: 0, source: '' };
             });
 
@@ -3933,11 +3940,11 @@ const ExpensesPage = {
             }
 
             const hasRestoredFav = plazaValues.some(p => p.source === 'fav');
-            const hasAuto = plazaValues.some(p => p.source === 'mem' || p.source === 'google');
-            const srcLabel = { fav: 'favorito', mem: 'último valor usado', google: 'estimativa Google' };
+            const hasAuto = plazaValues.some(p => p.source && p.source !== 'fav');
+            const srcLabel = { fav: 'favorito', mem: 'último valor usado', google: 'estimativa Google, rateio do total', google_plaza: 'Google, tarifa cabine', google_tag: 'Google, tarifa com tag' };
             const plazaSum = plazaValues.reduce((acc, p) => acc + (p.value || 0), 0);
             const googleHint = googleAmount !== null
-              ? `<div style="font-size:11px;color:#78350f;margin-top:6px;">Estimativa do Google para a ida: <strong>${fmtBRL(googleAmount)}</strong>${Math.abs(plazaSum - googleAmount) >= 0.05 ? ` (soma das praças: ${fmtBRL(plazaSum)})` : ''}. Confira e ajuste se o valor pago foi diferente.</div>`
+              ? `<div style="font-size:11px;color:#78350f;margin-top:6px;">Total da rota no Google (tarifa de cabine): <strong>${fmtBRL(googleAmount)}</strong>${Math.abs(plazaSum - googleAmount) >= 0.05 ? ` · soma das praças: ${fmtBRL(plazaSum)}` : ''}. Confira e ajuste se o valor pago foi diferente.</div>`
               : '';
 
             tollListEl.innerHTML = `

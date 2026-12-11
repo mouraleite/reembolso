@@ -222,12 +222,24 @@ def _fallback_reverse_nominatim(lat: float, lon: float) -> Optional[Dict[str, An
 
 def _plazas_on_route(coordinates, tolerance: float = 1.0) -> List[str]:
     """Nomes das praças de pedágio no traçado ([lon, lat], ...) pela base do OpenStreetMap."""
+    return _plazas_with_segments(coordinates, tolerance)[0]
+
+
+def _plazas_with_segments(coordinates, tolerance: float = 1.0) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """Nomes das praças no traçado e, para cada uma, um trecho curto da rota que passa por ela."""
     try:
-        from services.toll_plazas import find_toll_plazas, format_plaza_label
-        return [format_plaza_label(p) for p in find_toll_plazas(coordinates, tolerance=tolerance)]
+        from services.toll_plazas import find_toll_plazas, format_plaza_label, plaza_segments
+        plazas = find_toll_plazas(coordinates, tolerance=tolerance)
+        labels = [format_plaza_label(p) for p in plazas]
+        try:
+            segs = plaza_segments(coordinates, plazas)
+        except Exception as e:
+            logger.warning(f"[azure_maps] Falha ao montar trechos das praças: {e}")
+            segs = []
+        return labels, segs
     except Exception as e:
         logger.warning(f"[azure_maps] Falha ao identificar praças de pedágio na rota: {e}")
-        return []
+        return [], []
 
 
 def _fallback_route_osrm(
@@ -251,7 +263,7 @@ def _fallback_route_osrm(
         dur_sec = routes[0].get("duration", 0.0)
         dur_min = dur_sec / 60.0
         geometry = routes[0].get("geometry", {})
-        toll_points = _plazas_on_route(geometry.get("coordinates") or [])
+        toll_points, toll_segments = _plazas_with_segments(geometry.get("coordinates") or [])
 
         return {
             "distance_km": round(dist_km, 2),
@@ -260,6 +272,7 @@ def _fallback_route_osrm(
             "toll_amount": None,
             "toll_sections_count": len(toll_points),
             "toll_points": toll_points,
+            "_toll_segments": toll_segments,
             "origin": origin_name,
             "dest": dest_name,
             "origin_coords": [lat_a, lon_a],
@@ -701,9 +714,9 @@ def calculate_route(
         # 1) Praças reais (base OpenStreetMap) sobre o traçado da rota. Os "trechos pedagiados"
         #    do Azure não são praças: uma rodovia concedida com várias praças vira um trecho só.
         route_coords = [[float(pt["longitude"]), float(pt["latitude"])] for pt in all_points]
-        toll_points = _plazas_on_route(route_coords)
+        toll_points, toll_segments = _plazas_with_segments(route_coords)
         if not toll_points and toll_sections:
-            toll_points = _plazas_on_route(route_coords, tolerance=3.0)
+            toll_points, toll_segments = _plazas_with_segments(route_coords, tolerance=3.0)
         if toll_points:
             has_tolls = True
             toll_sections_count = len(toll_points)
@@ -781,6 +794,7 @@ def calculate_route(
             "toll_amount": toll_amount,
             "toll_sections_count": toll_sections_count,
             "toll_points": toll_points,
+            "_toll_segments": toll_segments if len(toll_segments) == len(toll_points) else [],
             "origin": origin,
             "dest": dest,
             "origin_coords": [lat_a, lon_a],

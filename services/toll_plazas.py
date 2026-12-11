@@ -181,3 +181,40 @@ def format_plaza_label(p: Dict[str, Any]) -> str:
     if p.get("ref"):
         label += f" ({p['ref']})"
     return label
+
+
+def plaza_segments(coordinates: Sequence[Sequence[float]], plazas: List[Dict[str, Any]],
+                   before_m: float = 2000.0, after_m: float = 1500.0) -> List[Dict[str, Any]]:
+    """Para cada praça, um trecho curto da rota que passa por ela (início e fim com o rumo da pista),
+    usado para pedir ao Google o valor só daquela praça."""
+    pts = [(float(p[0]), float(p[1])) for p in (coordinates or []) if p and len(p) >= 2]
+    if len(pts) < 2:
+        return []
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        la = math.radians((pts[i][1] + pts[i - 1][1]) / 2)
+        dx = math.radians(pts[i][0] - pts[i - 1][0]) * math.cos(la) * EARTH_R
+        dy = math.radians(pts[i][1] - pts[i - 1][1]) * EARTH_R
+        cum.append(cum[-1] + math.hypot(dx, dy))
+    total = cum[-1]
+
+    def at(dist: float):
+        dist = max(0.0, min(total, dist))
+        i = 1
+        while i < len(cum) - 1 and cum[i] < dist:
+            i += 1
+        a, b = pts[i - 1], pts[i]
+        seg = cum[i] - cum[i - 1]
+        t = 0.0 if seg <= 0 else (dist - cum[i - 1]) / seg
+        lon = a[0] + (b[0] - a[0]) * t
+        lat = a[1] + (b[1] - a[1]) * t
+        la = math.radians(lat)
+        bearing = (math.degrees(math.atan2(math.radians(b[0] - a[0]) * math.cos(la),
+                                           math.radians(b[1] - a[1]))) + 360.0) % 360.0
+        return {"lat": lat, "lon": lon, "heading": int(round(bearing)) % 360}
+
+    out = []
+    for p in plazas:
+        pos = float(p.get("route_pos_m") or 0.0)
+        out.append({"start": at(pos - before_m), "end": at(pos + after_m)})
+    return out

@@ -176,6 +176,22 @@ def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Sessio
     cada praça (memória das despesas já lançadas). Qualquer falha só deixa os campos vazios."""
     route_info["toll_estimate"] = None
     route_info["toll_memory"] = {}
+    segments = route_info.pop("_toll_segments", None) or []
+    plaza_values: List[Optional[float]] = []
+    cabin_values: List[Optional[float]] = []
+    tag_values: List[Optional[float]] = []
+    try:
+        if segments and len(segments) == len(route_info.get("toll_points") or []):
+            # Tarifa de cabine e tarifa com tag (Sem Parar e similares têm desconto em várias
+            # concessionárias). Prefere a de tag quando o Google a conhece.
+            tag_passes = google_routes.toll_passes() or ["BR_SEM_PARAR"]
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f_cab = ex.submit(google_routes.estimate_plaza_tolls, segments, [])
+                f_tag = ex.submit(google_routes.estimate_plaza_tolls, segments, tag_passes)
+                cabin_values, tag_values = f_cab.result(timeout=12), f_tag.result(timeout=12)
+            plaza_values = [t if t else c for c, t in zip(cabin_values, tag_values)]
+    except Exception as e:
+        logger.warning(f"[maps_router] Valores por praça do Google indisponíveis: {e}")
     try:
         est = None
         if google_future is not None:
@@ -189,6 +205,15 @@ def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Sessio
                 "source": "google",
                 "has_tolls": bool(est.get("has_tolls")),
                 "amount": est.get("amount"),
+                "plaza_values": plaza_values,
+                "plaza_values_cabin": cabin_values,
+                "plaza_values_tag": tag_values,
+            }
+        elif any(v for v in plaza_values):
+            route_info["toll_estimate"] = {
+                "source": "google", "has_tolls": True, "amount": None,
+                "plaza_values": plaza_values,
+                "plaza_values_cabin": cabin_values, "plaza_values_tag": tag_values,
             }
     except Exception as e:
         logger.warning(f"[maps_router] Estimativa de pedágio do Google indisponível: {e}")
@@ -200,3 +225,4 @@ def _attach_toll_estimates(route_info: Dict[str, Any], google_future, db: Sessio
             route_info["toll_memory"] = plaza_value_memory(db, points)
     except Exception as e:
         logger.warning(f"[maps_router] Memória de valores por praça indisponível: {e}")
+

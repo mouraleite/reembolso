@@ -6,6 +6,7 @@ Estas funções extraem esse valor para que painéis e relatórios mostrem
 Quilometragem e Pedágio separados, sem alterar a despesa gravada.
 """
 import re
+from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 
 TOLL_LABEL = "Pedágio"
@@ -83,9 +84,9 @@ def parse_plaza_values(description: Optional[str], notes: Optional[str]) -> List
     return out
 
 
-def plaza_value_memory(db, plaza_names: List[str], scan_limit: int = 400) -> dict:
+def plaza_value_memory(db, plaza_names: List[str], scan_limit: int = 400, max_age_days: int = 180) -> dict:
     """Último valor (> 0) lançado para cada praça, lido das despesas de quilometragem mais recentes
-    de todos os colaboradores (reprovadas não contam). Chave: nome exato da praça."""
+    de todos os colaboradores nos últimos meses (reprovadas não contam; tarifa reajusta todo ano). Chave: nome exato da praça."""
     # Nomes genéricos ("Praça de Pedágio 1", "... (Trecho pedagiado)") não identificam uma praça.
     wanted = {
         n.strip().lower(): n for n in plaza_names
@@ -100,6 +101,7 @@ def plaza_value_memory(db, plaza_names: List[str], scan_limit: int = 400) -> dic
         db.query(models.Expense.description, models.Expense.notes)
         .filter(models.Expense.notes.like("%[Praças:%"))
         .filter(models.Expense.status != models.ExpenseStatus.rejeitado)
+        .filter(models.Expense.created_at >= datetime.utcnow() - timedelta(days=max_age_days))
         .order_by(models.Expense.created_at.desc())
         .limit(scan_limit)
         .all()
