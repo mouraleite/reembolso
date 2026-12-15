@@ -5,6 +5,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from typing import Optional
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import RedirectResponse, HTMLResponse
 from sqlalchemy.orm import Session
@@ -14,6 +15,52 @@ from database import get_db
 import models, schemas, auth
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+ACCESS_LOG_INTERVAL_MINUTES = 60
+
+
+def _log_access(db: Session, action: str, email: str, user=None,
+                status_: str = "sucesso", details: str = None):
+    """Grava login/acesso no log de auditoria. Nunca interrompe o fluxo."""
+    try:
+        db.add(models.AuditLog(
+            action=action,
+            target_email=email,
+            admin_id=user.id if user else None,
+            admin_name=(user.name if user else None) or email or "-",
+            status=status_,
+            details=details,
+            timestamp=datetime.utcnow(),
+        ))
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def _log_session_access(db: Session, user):
+    """Registra que o usuário abriu o sistema com uma sessão já ativa
+    (sem novo login), no máximo uma vez a cada ACCESS_LOG_INTERVAL_MINUTES."""
+    if getattr(user, "_impersonator_id", None):
+        return  # "Ver como" do administrador não conta como acesso do usuário
+    try:
+        since = datetime.utcnow() - timedelta(minutes=ACCESS_LOG_INTERVAL_MINUTES)
+        recent = db.query(models.AuditLog.id).filter(
+            models.AuditLog.admin_id == user.id,
+            models.AuditLog.action.in_(["LOGIN_SUCCESS", "ACCESS"]),
+            models.AuditLog.timestamp >= since,
+        ).first()
+        if recent:
+            return
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return
+    _log_access(db, "ACCESS", user.email, user, details="Sessão já ativa")
 
 
 def _get_azure_redirect_uri(request: Request) -> str:
@@ -212,10 +259,13 @@ def login(body: schemas.LoginRequest, db: Session = Depends(get_db)):
                 db.commit()
 
     if not user or not password_valid:
+        _log_access(db, "LOGIN_FAILED", email_clean, user, status_="falha",
+                    details="E-mail e senha: credenciais incorretas")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="E-mail ou senha incorretos"
         )
+    _log_access(db, "LOGIN_SUCCESS", user.email, user, details="E-mail e senha")
     token = auth.create_access_token({"sub": str(user.id)})
     return {
         "access_token": token,
@@ -360,6 +410,8 @@ def azure_callback(request: Request, db: Session = Depends(get_db)):
     # deve aparecer a mensagem: "Seu usuário não está cadastrado no sistema, solicite inclusão ao financeiro"
     # e ele não visualiza o restante do sistema.
     if not user or (not user.creditor_code and user.role != models.UserRole.admin) or not user.active or user.is_locked:
+        _log_access(db, "LOGIN_FAILED", user_email, user, status_="falha",
+                    details="Microsoft: usuário não cadastrado, inativo ou bloqueado")
         return _render_auth_error(
             "Seu usuário não está cadastrado no sistema, solicite inclusão ao financeiro.",
             status_code=403
@@ -370,15 +422,18 @@ def azure_callback(request: Request, db: Session = Depends(get_db)):
         db.commit()
 
     # 6. Gerar token JWT da aplicação e autenticar
+    _log_access(db, "LOGIN_SUCCESS", user.email, user, details="Microsoft")
     app_token = auth.create_access_token({"sub": str(user.id)})
     return _render_auth_success(app_token)
 
 
 @router.get("/me", response_model=schemas.UserOut)
-def get_me(current_user: models.User = Depends(auth.get_current_user)):
+def get_me(current_user: models.User = Depends(auth.get_current_user),
+           db: Session = Depends(get_db)):
     if not current_user.creditor_code and current_user.role != models.UserRole.admin:
         raise HTTPException(
             status_code=403,
             detail="Seu usuário não está cadastrado no sistema, solicite inclusão ao financeiro."
         )
+    _log_session_access(db, current_user)
     return current_user

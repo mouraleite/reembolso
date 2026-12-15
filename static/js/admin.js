@@ -232,7 +232,7 @@ const AdminPage = {
 
   async renderAuditLogs() {
     if (!this._auditState) {
-      this._auditState = { page: 1, perPage: 20, month: '' };
+      this._auditState = { page: 1, perPage: 20, month: '', kind: '' };
     }
 
     const monthNames = [
@@ -265,6 +265,15 @@ const AdminPage = {
             </div>
 
             <div style="display:flex;align-items:center;gap:6px;">
+              <label for="audit-filter-kind" style="font-size:13px;font-weight:600;color:var(--text-2);">Tipo:</label>
+              <select id="audit-filter-kind" class="form-control" style="width:auto;font-size:13px;padding:6px 10px;height:36px;border:1px solid var(--border);border-radius:6px;background:var(--bg-card);color:var(--text-1);">
+                <option value="" ${!this._auditState.kind ? 'selected' : ''}>Todos</option>
+                <option value="acessos" ${this._auditState.kind === 'acessos' ? 'selected' : ''}>Acessos (logins)</option>
+                <option value="acoes" ${this._auditState.kind === 'acoes' ? 'selected' : ''}>Ações administrativas</option>
+              </select>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;">
               <label for="audit-per-page" style="font-size:13px;font-weight:600;color:var(--text-2);">Logs por página:</label>
               <select id="audit-per-page" class="form-control" style="width:auto;font-size:13px;padding:6px 10px;height:36px;border:1px solid var(--border);border-radius:6px;background:var(--bg-card);color:var(--text-1);">
                 <option value="20" ${this._auditState.perPage === 20 ? 'selected' : ''}>20 logs</option>
@@ -280,7 +289,7 @@ const AdminPage = {
               <th>Data/Hora</th>
               <th>Ação</th>
               <th>Alvo / E-mail</th>
-              <th>Administrador</th>
+              <th>Usuário / Responsável</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -292,6 +301,15 @@ const AdminPage = {
         </div>
       </div>
     `;
+
+    const kindSelect = document.getElementById('audit-filter-kind');
+    if (kindSelect) {
+      kindSelect.addEventListener('change', (e) => {
+        this._auditState.kind = e.target.value;
+        this._auditState.page = 1;
+        this.fetchAndRenderAuditLogs();
+      });
+    }
 
     const monthSelect = document.getElementById('audit-filter-month');
     if (monthSelect) {
@@ -324,6 +342,7 @@ const AdminPage = {
     try {
       const res = await Api.getAuditLogs({
         month: this._auditState.month,
+        kind: this._auditState.kind,
         page: this._auditState.page,
         per_page: this._auditState.perPage
       });
@@ -345,6 +364,9 @@ const AdminPage = {
         'SEND_PASSWORD_EMAIL': 'Envio de E-mail (Senha)',
         'LOGIN_FAILED': 'Falha no Login',
         'LOGIN_SUCCESS': 'Login Realizado',
+        'ACCESS': 'Acesso ao Sistema',
+        'SEND_SIENGE_TITLE': 'Envio de Título ao Sienge',
+        'SIENGE_TITLE_DELETED': 'Exclusão de Título no Sienge',
         'RESET_PASSWORD': 'Redefinição de Senha',
         'CREATE_USER': 'Criação de Usuário',
         'UPDATE_USER': 'Edição de Usuário',

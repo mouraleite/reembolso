@@ -177,6 +177,7 @@ const Api = {
   getAuditLogs(params = {}) {
     const q = new URLSearchParams();
     if (params.month) q.set('month', params.month);
+    if (params.kind) q.set('kind', params.kind);
     if (params.page) q.set('page', params.page);
     if (params.per_page) q.set('per_page', params.per_page);
     const qs = q.toString() ? `?${q.toString()}` : '';

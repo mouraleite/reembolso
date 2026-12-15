@@ -475,10 +475,17 @@ def list_audit_logs(
     month: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
+    kind: Optional[str] = Query(None),
     current_user: models.User = Depends(auth.require_admin),
     db: Session = Depends(get_db)
 ):
     query = db.query(models.AuditLog)
+
+    access_actions = ["LOGIN_SUCCESS", "LOGIN_FAILED", "ACCESS"]
+    if kind == "acessos":
+        query = query.filter(models.AuditLog.action.in_(access_actions))
+    elif kind == "acoes":
+        query = query.filter(~models.AuditLog.action.in_(access_actions))
 
     if month and month.strip():
         parts = month.strip().split("-")
