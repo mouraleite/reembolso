@@ -1807,10 +1807,10 @@ const ExpensesPage = {
 
           <div class="camera-actions-bar">
             <button type="button" id="btn-manual-capture" class="btn camera-btn-capture">
-              📸 Capturar Agora
+              📸 Tirar Foto
             </button>
             <button type="button" id="btn-camera-gallery" class="btn btn-secondary camera-btn-gallery">
-              📁 Escolher Arquivo / Galeria
+              📁 Galeria / Arquivo
             </button>
           </div>
 
@@ -2592,6 +2592,13 @@ const ExpensesPage = {
           }
         });
 
+        // Se a pessoa já saiu do visor (galeria, manual ou fechou) enquanto a câmera abria, desliga
+        const camStep = document.getElementById('camera-step-wrap');
+        if (!video.isConnected || !camStep || camStep.style.display === 'none') {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+
         window._activeCameraStream = stream;
         video.srcObject = stream;
         try {
@@ -2755,6 +2762,8 @@ const ExpensesPage = {
     if (cameraGalleryBtn) {
       cameraGalleryBtn.addEventListener('click', () => {
         stopCameraAndLoop();
+        // Vai para o formulário antes de abrir o seletor: se cancelar, não fica no visor preto
+        goToStep2();
         document.getElementById('ef-receipt-gallery')?.click();
       });
     }
